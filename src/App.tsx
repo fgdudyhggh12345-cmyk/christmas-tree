@@ -31,7 +31,6 @@ import type {
   PairingConfig,
   QueuedOutgoingGift,
   SharedGift,
-  TurnServerSettings,
   WidgetSettings,
 } from './types/voxelTree';
 import { fileToBase64, getElectronAPI, triggerBrowserFileDownload } from './utils/electronBridge';
@@ -41,13 +40,11 @@ import {
   loadNotifications,
   loadOutgoingQueue,
   loadPairingConfig,
-  loadTurnServerSettings,
   loadWidgetSettings,
   saveIncomingGifts,
   saveNotifications,
   saveOutgoingQueue,
   savePairingConfig,
-  saveTurnServerSettings,
   saveWidgetSettings,
 } from './utils/storage';
 import {
@@ -102,9 +99,6 @@ export default function App() {
 
   const [settings, setSettings] = useState<WidgetSettings>(() => loadWidgetSettings());
   const [pairing, setPairing] = useState<PairingConfig | null>(() => loadPairingConfig());
-  const [turnServerSettings, setTurnServerSettings] = useState<TurnServerSettings | null>(
-    () => loadTurnServerSettings(),
-  );
   const [connStatus, setConnStatus] = useState<ConnectionStatus>(() =>
     loadPairingConfig() ? 'connecting' : 'unpaired',
   );
@@ -317,7 +311,6 @@ export default function App() {
         updateOutgoingQueue((current) => markGiftDelivered(current, giftId));
       },
     });
-    svc.setTurnServerSettings(turnServerSettings);
     p2pRef.current = svc;
     svc.connect(pairing);
 
@@ -327,17 +320,6 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const handleSaveTurnServerSettings = useCallback((next: TurnServerSettings | null) => {
-    saveTurnServerSettings(next);
-    setTurnServerSettings(next);
-    p2pRef.current?.setTurnServerSettings(next);
-    showToast(
-      next
-        ? 'TURN relay saved. Reconnecting with cross-network support...'
-        : 'TURN relay removed. Using direct STUN connections.',
-    );
-  }, [showToast]);
 
   // Reconnect when pairing config changes
   const handleSetPairing = useCallback((next: PairingConfig | null) => {
@@ -952,9 +934,7 @@ export default function App() {
                       status={connStatus}
                       statusDetail={connDetail}
                       outgoingQueue={outgoingQueue}
-                      turnSettings={turnServerSettings}
                       onSetPairing={handleSetPairing}
-                      onSaveTurnSettings={handleSaveTurnServerSettings}
                       onClose={() => setActivePanel(null)}
                     />
                   )}
