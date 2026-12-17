@@ -17,6 +17,7 @@ const KEYS = {
 const IDB_NAME = 'voxeltree-db';
 const IDB_STORE = 'kv';
 let outgoingQueueWrite = Promise.resolve();
+let incomingGiftsWrite = Promise.resolve();
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -49,6 +50,23 @@ async function idbGet<T>(key: string): Promise<T | null> {
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
+    }
+  });
+}
+
+async function idbSetRequired<T>(key: string, value: T): Promise<void> {
+  const db = await openDb();
+  if (!db) throw new Error('IndexedDB is unavailable; cannot safely persist received files.');
+
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed.'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB write was aborted.'));
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)));
     }
   });
 }
@@ -142,16 +160,19 @@ export async function loadIncomingGifts(): Promise<SharedGift[]> {
   return lsGet<SharedGift[]>(KEYS.incomingGifts, []);
 }
 
-export async function saveIncomingGifts(gifts: SharedGift[]): Promise<void> {
-  await idbSet(KEYS.incomingGifts, gifts);
-  lsSet(
-    KEYS.incomingGifts,
-    gifts.map((g) => ({
-      ...g,
-      // Keep localStorage lightweight if binary data is large
-      dataBase64: g.dataBase64 && g.dataBase64.length > 100000 ? undefined : g.dataBase64,
-    })),
-  );
+export function saveIncomingGifts(gifts: SharedGift[]): Promise<void> {
+  const localSnapshot = gifts.map((gift) => ({
+    ...gift,
+    // Keep localStorage lightweight if binary data is large.
+    dataBase64: gift.dataBase64 && gift.dataBase64.length > 100000 ? undefined : gift.dataBase64,
+  }));
+
+  incomingGiftsWrite = incomingGiftsWrite.catch(() => undefined).then(async () => {
+    // The sender receives its final ACK only after this IndexedDB write succeeds.
+    await idbSetRequired(KEYS.incomingGifts, gifts);
+    lsSet(KEYS.incomingGifts, localSnapshot);
+  });
+  return incomingGiftsWrite;
 }
 
 export async function loadOutgoingQueue(): Promise<QueuedOutgoingGift[]> {

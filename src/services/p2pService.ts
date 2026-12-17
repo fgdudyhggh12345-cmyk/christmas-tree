@@ -22,7 +22,7 @@ const ICE_SERVERS: RTCIceServer[] = [
 
 export interface P2PHandlers {
   onStatusChange: (status: ConnectionStatus, detail?: string) => void;
-  onGiftReceived: (gift: Omit<SharedGift, 'slotIndex'>) => void;
+  onGiftReceived: (gift: Omit<SharedGift, 'slotIndex'>) => void | Promise<void>;
   onGiftAck: (giftId: string) => void;
 }
 
@@ -44,6 +44,7 @@ export class P2PService {
   private pendingChunkAcks = new Map<string, Set<number>>();
   private completedGiftAcks = new Set<string>();
   private completedIncoming = new Map<string, number>();
+  private processingIncoming = new Map<string, Promise<void>>();
   private cancelledGiftIds = new Set<string>();
   private destroyed = false;
 
@@ -80,7 +81,7 @@ export class P2PService {
           this.handlers.onStatusChange('online', 'Connected (Local P2P)');
           this.postBroadcast({ type: 'hello', roomCode: config.roomCode, timestamp: Date.now() });
         }
-        this.handleWireMessage(ev.data.msg, 'broadcast');
+        void this.handleWireMessage(ev.data.msg, 'broadcast');
       };
       this.postBroadcast({ type: 'hello', roomCode: config.roomCode, timestamp: Date.now() });
     } catch {
@@ -204,7 +205,7 @@ export class P2PService {
 
     connection.on('data', (raw) => {
       if (this.destroyed || !raw || typeof raw !== 'object') return;
-      this.handleWireMessage(raw as P2PWireMessage, 'webrtc');
+      void this.handleWireMessage(raw as P2PWireMessage, 'webrtc');
     });
 
     connection.on('close', () => {
@@ -253,7 +254,7 @@ export class P2PService {
     return false;
   }
 
-  private handleWireMessage(msg: P2PWireMessage, via: 'webrtc' | 'broadcast') {
+  private async handleWireMessage(msg: P2PWireMessage, via: 'webrtc' | 'broadcast'): Promise<void> {
     if (msg.type === 'hello') {
       this.handlers.onStatusChange('online', via === 'webrtc' ? 'Connected P2P' : 'Connected (Local P2P)');
       return;
@@ -299,10 +300,24 @@ export class P2PService {
         this.sendWire({ type: 'gift-ack', giftId: msg.giftId }, via);
         return;
       }
+
+      // Multiple transports or sender retries may deliver gift-end more than once.
+      // Await one shared persistence operation and ACK only after it succeeds.
+      const currentProcessing = this.processingIncoming.get(msg.giftId);
+      if (currentProcessing) {
+        try {
+          await currentProcessing;
+          this.sendWire({ type: 'gift-ack', giftId: msg.giftId }, via);
+        } catch {
+          // No ACK: the sender will retry after its timeout.
+        }
+        return;
+      }
+
       const assembly = this.incomingAssemblies.get(msg.giftId);
       if (!assembly || assembly.receivedCount !== assembly.meta.totalChunks ||
           assembly.chunks.some((chunk) => typeof chunk !== 'string')) return;
-      this.incomingAssemblies.delete(msg.giftId);
+
       const { meta, chunks } = assembly;
       const gift: Omit<SharedGift, 'slotIndex'> = {
         id: meta.giftId, kind: meta.kind, name: meta.name, url: meta.url,
@@ -310,14 +325,25 @@ export class P2PService {
         dataBase64: chunks.join('') || undefined,
         createdAt: meta.createdAt, colorIndex: meta.colorIndex,
       };
-      this.completedIncoming.set(msg.giftId, Date.now());
-      while (this.completedIncoming.size > MAX_COMPLETED_GIFTS) {
-        const oldestId = this.completedIncoming.keys().next().value;
-        if (oldestId === undefined) break;
-        this.completedIncoming.delete(oldestId);
+
+      const persistAndPublish = Promise.resolve().then(() => this.handlers.onGiftReceived(gift));
+      this.processingIncoming.set(msg.giftId, persistAndPublish);
+      try {
+        await persistAndPublish;
+        // Acknowledge only after the receiving app commits the complete gift.
+        this.completedIncoming.set(msg.giftId, Date.now());
+        while (this.completedIncoming.size > MAX_COMPLETED_GIFTS) {
+          const oldestId = this.completedIncoming.keys().next().value;
+          if (oldestId === undefined) break;
+          this.completedIncoming.delete(oldestId);
+        }
+        this.incomingAssemblies.delete(msg.giftId);
+        this.sendWire({ type: 'gift-ack', giftId: meta.giftId }, via);
+      } catch {
+        // Keep assembled chunks so a retry can attempt persistence again.
+      } finally {
+        this.processingIncoming.delete(msg.giftId);
       }
-      this.handlers.onGiftReceived(gift);
-      this.sendWire({ type: 'gift-ack', giftId: meta.giftId }, via);
     }
   }
 

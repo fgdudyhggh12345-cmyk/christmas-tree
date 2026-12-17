@@ -133,6 +133,7 @@ export default function App() {
   });
 
   const [incomingGifts, setIncomingGifts] = useState<SharedGift[]>([]);
+  const [incomingGiftsHydrated, setIncomingGiftsHydrated] = useState(false);
   const [outgoingQueue, setOutgoingQueue] = useState<QueuedOutgoingGift[]>([]);
   const [outgoingQueueHydrated, setOutgoingQueueHydrated] = useState(false);
   const [activePanel, setActivePanel] = useState<ActivePanel>(null);
@@ -149,9 +150,17 @@ export default function App() {
   const [notifAccessStatus, setNotifAccessStatus] = useState<string>('unknown');
 
   const p2pRef = useRef<P2PService | null>(null);
+  const incomingGiftsRef = useRef<SharedGift[]>(incomingGifts);
   const outgoingQueueRef = useRef<QueuedOutgoingGift[]>(outgoingQueue);
   const flushingRef = useRef(false);
   const sampleIdxRef = useRef(0);
+
+  const updateIncomingGifts = useCallback((update: (current: SharedGift[]) => SharedGift[]) => {
+    const nextGifts = update(incomingGiftsRef.current);
+    incomingGiftsRef.current = nextGifts;
+    setIncomingGifts(nextGifts);
+    return nextGifts;
+  }, []);
 
   const updateOutgoingQueue = useCallback((update: (current: QueuedOutgoingGift[]) => QueuedOutgoingGift[]) => {
     const nextQueue = update(outgoingQueueRef.current);
@@ -202,7 +211,21 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     loadIncomingGifts().then((gifts) => {
-      if (alive) setIncomingGifts(gifts);
+      if (alive) {
+        const liveGifts = incomingGiftsRef.current;
+        const merged = [
+          ...gifts,
+          ...liveGifts.filter((liveGift) => !gifts.some((savedGift) => savedGift.id === liveGift.id)),
+        ];
+        incomingGiftsRef.current = merged;
+        setIncomingGifts(merged);
+        setIncomingGiftsHydrated(true);
+        if (merged.length !== gifts.length) {
+          void saveIncomingGifts(merged).catch(() => {
+            showToast('A received gift could not be saved to local storage.');
+          });
+        }
+      }
     });
     loadOutgoingQueue().then((q) => {
       if (alive) {
@@ -231,8 +254,14 @@ export default function App() {
   }, [outgoingQueue, outgoingQueueHydrated]);
 
   useEffect(() => {
-    saveIncomingGifts(incomingGifts);
-  }, [incomingGifts]);
+    incomingGiftsRef.current = incomingGifts;
+    // Do not write an initial empty array over the saved gift pile before hydration.
+    if (incomingGiftsHydrated) {
+      void saveIncomingGifts(incomingGifts).catch(() => {
+        showToast('Could not save the received gift pile.');
+      });
+    }
+  }, [incomingGifts, incomingGiftsHydrated]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -253,8 +282,9 @@ export default function App() {
           void flushOutgoingQueue();
         }
       },
-      onGiftReceived: (gift) => {
-        setIncomingGifts((prev) => receiveIncomingGift(prev, gift));
+      onGiftReceived: async (gift) => {
+        const nextGifts = updateIncomingGifts((current) => receiveIncomingGift(current, gift));
+        await saveIncomingGifts(nextGifts);
         soundEngine.playGiftReceivedChime();
         showToast(`New gift arrived: ${gift.name}`);
       },
@@ -411,8 +441,9 @@ export default function App() {
 
   const handleUnwrapGift = useCallback(
     async (id: string) => {
-      const { unwrapped, nextPile } = unwrapGiftFromPile(incomingGifts, id);
+      const { unwrapped, nextPile } = unwrapGiftFromPile(incomingGiftsRef.current, id);
       if (!unwrapped) return;
+      incomingGiftsRef.current = nextPile;
       setIncomingGifts(nextPile);
       soundEngine.playGiftUnwrapChime();
 
@@ -431,7 +462,7 @@ export default function App() {
         setUnwrappedCard(unwrapped);
       }
     },
-    [electron, incomingGifts, showToast],
+    [electron, showToast],
   );
 
   // Drag & Drop files or URLs directly onto the floating tree
