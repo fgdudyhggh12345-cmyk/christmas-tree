@@ -4,7 +4,6 @@ import type {
   P2PWireMessage,
   PairingConfig,
   SharedGift,
-  TurnServerSettings,
 } from '../types/voxelTree';
 
 const CHUNK_SIZE = 16384; // 16 KB safe WebRTC DataChannel chunk size
@@ -14,11 +13,23 @@ const CHUNK_ACK_TIMEOUT_MS = 9000;
 const GIFT_ACK_TIMEOUT_MS = 7000;
 const MAX_COMPLETED_GIFTS = 500;
 
+// Direct paths are preferred by ICE. Metered's public Open Relay is included
+// automatically as a fallback for peers behind restrictive NATs/firewalls.
+// The published shared credentials are public and have no uptime guarantee.
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun2.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
+  {
+    urls: [
+      'turn:openrelay.metered.ca:80',
+      'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:443?transport=tcp',
+    ],
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
 ];
 
 export interface P2PHandlers {
@@ -39,7 +50,6 @@ export class P2PService {
   private bc: BroadcastChannel | null = null;
   private bcPeerOnline: boolean = false;
   private config: PairingConfig | null = null;
-  private turnServerSettings: TurnServerSettings | null = null;
   private handlers: P2PHandlers;
   private reconnectTimer: number | null = null;
   private incomingAssemblies = new Map<string, IncomingAssembly>();
@@ -56,13 +66,6 @@ export class P2PService {
 
   public updateHandlers(handlers: P2PHandlers) {
     this.handlers = handlers;
-  }
-
-  public setTurnServerSettings(settings: TurnServerSettings | null) {
-    this.turnServerSettings = settings;
-    // ICE servers are captured when PeerJS creates the RTCPeerConnection.
-    // Re-create the peer so updated TURN credentials take effect immediately.
-    if (this.config) this.connect(this.config);
   }
 
   public connect(config: PairingConfig | null) {
@@ -116,16 +119,7 @@ export class P2PService {
         path: '/',
         secure: true,
         config: {
-          iceServers: [
-            ...ICE_SERVERS,
-            ...(this.turnServerSettings
-              ? [{
-                  urls: this.turnServerSettings.urls,
-                  username: this.turnServerSettings.username,
-                  credential: this.turnServerSettings.credential,
-                }]
-              : []),
-          ],
+          iceServers: ICE_SERVERS,
           iceCandidatePoolSize: 4,
         },
       });

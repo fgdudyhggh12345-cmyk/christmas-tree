@@ -1,34 +1,35 @@
-# Cross-network connection setup (TURN)
+# Automatic cross-network connection
 
-VoxelTree uses PeerJS for signalling and WebRTC for file transfer. STUN-only ICE can establish many direct connections, but it cannot guarantee connectivity through every NAT or firewall. A TURN relay provides a fallback path when a direct route is unavailable.
+VoxelTree now includes a public TURN fallback automatically. No account, password, or per-device configuration is required.
 
-## Configure a TURN provider
+## How it works
 
-The pairing panel accepts standard TURN URLs, a TURN username, and a TURN credential. The same provider should be configured on both devices.
+- VoxelTree first tries a direct WebRTC connection using STUN. When the direct route is possible, file data stays peer-to-peer.
+- ICE can use the built-in Metered Open Relay TURN servers when a direct route is blocked by NAT or a firewall.
+- Both devices receive the same built-in ICE server list as part of the application. Users do not need to configure either device.
 
-One available managed option is [Metered TURN](https://www.metered.ca/stun-turn). Its current Free trial lists 500 MB of monthly TURN traffic (ingress + egress) and says no credit card is required. The Free plan uses the `standard.relay.metered.ca` endpoint; other regional endpoints are plan-dependent. Check the provider's current quota and terms before relying on it.
+The public Open Relay documentation publishes this example configuration:
 
-1. Create a Metered account and open **TURN Server & SFU → Credentials**.
-2. Create a TURN credential and open its **ICE Servers Array**.
-3. Copy the URLs, username, and credential/password from that array. Do **not** copy your account password or Developer Secret/API key.
-4. On each VoxelTree device, open **Pair → Cross-network relay (TURN) → Configure**.
-5. Paste each `turn:` or `turns:` URL on its own line, then paste the TURN username and credential.
-6. Select **Save and reconnect** on both devices. A newly created Metered credential can take up to two minutes to propagate.
-
-Example URL list for the Metered Standard endpoint (the actual username and credential must come from your provider):
-
-```text
-turn:standard.relay.metered.ca:80
-turn:standard.relay.metered.ca:80?transport=tcp
-turn:standard.relay.metered.ca:443
-turns:standard.relay.metered.ca:443?transport=tcp
+```ts
+{
+  urls: [
+    "turn:openrelay.metered.ca:80",
+    "turn:openrelay.metered.ca:443",
+    "turn:openrelay.metered.ca:443?transport=tcp"
+  ],
+  username: "openrelayproject",
+  credential: "openrelayproject"
+}
 ```
 
-You can use another TURN provider or a self-hosted coturn server; enter the URLs and credentials that provider supplies.
+Source: https://www.metered.ca/tools/openrelay/stun-servers-and-friends/
 
-## Security and limitations
+## Limitations
 
-- TURN credentials are stored locally in the app's local storage on each device. Use TURN credentials, not your provider's master API secret.
-- TURN relays may carry the full file-transfer traffic and consume your provider's quota. WebRTC still encrypts the peer connection, but the relay provider can observe connection metadata and traffic volume.
-- TURN improves connectivity across different networks; it cannot guarantee success where a network blocks all configured TURN transports or the relay service is unavailable.
-- Without TURN credentials, VoxelTree continues trying direct STUN/WebRTC connections. Two devices on different networks may connect directly, but restrictive NATs/firewalls can prevent it.
+- This is a shared public relay, not a dedicated VoxelTree server. Metered advertises 20 GB of free TURN usage per month for Open Relay.
+- Metered's Open Relay terms state that the service is provided without an uptime guarantee and can go down without notice.
+- When direct ICE connectivity is unavailable, the file-transfer traffic is relayed through the public TURN service. This can consume its shared quota and the provider may change availability or limits.
+- TURN makes cross-network connections more likely, but cannot guarantee connectivity if a network blocks the relay's supported ports/transports or the relay itself is unavailable.
+- WebRTC encrypts data-channel traffic between the two connected peers; the TURN server forwards the encrypted transport packets rather than reading the file content.
+
+For production-scale or guaranteed connectivity, VoxelTree would need a dedicated managed TURN account or its own coturn infrastructure with server-managed short-lived credentials.
