@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ExternalLink, FileUp, Gift, Link2, Send, Trash2, X } from 'lucide-react';
+import { Eye, ExternalLink, FileUp, Gift, Link2, Send, Trash2, X } from 'lucide-react';
 import type { ConnectionStatus, PairingConfig, QueuedOutgoingGift, SharedGift } from '../types/voxelTree';
 import { formatFileSize, GIFT_PALETTES, isValidShareableUrl, normalizeShareableUrl } from '../utils/treeState';
 
@@ -10,7 +10,7 @@ interface GiftsPopoverProps {
   outgoingQueue: QueuedOutgoingGift[];
   onSendLink: (url: string, label?: string) => void;
   onSendFile: (file: File) => void;
-  onUnwrapGift: (id: string) => void;
+  onPreviewGift: (id: string) => void;
   onOpenPairing: () => void;
   onClearQueue: () => void;
   onRemoveQueuedGift: (id: string) => void;
@@ -24,7 +24,7 @@ export function GiftsPopover({
   outgoingQueue,
   onSendLink,
   onSendFile,
-  onUnwrapGift,
+  onPreviewGift,
   onOpenPairing,
   onClearQueue,
   onRemoveQueuedGift,
@@ -179,12 +179,12 @@ export function GiftsPopover({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onUnwrapGift(g.id)}
+                    onClick={() => onPreviewGift(g.id)}
                     aria-label={`Unwrap gift ${g.name}`}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950 transition-colors whitespace-nowrap shrink-0"
                   >
-                    {g.kind === 'link' ? <Link2 className="w-3 h-3" /> : <ExternalLink className="w-3 h-3" />}
-                    <span>Unwrap</span>
+                    <Eye className="w-3 h-3" />
+                    <span>Preview</span>
                   </button>
                 </li>
               );
