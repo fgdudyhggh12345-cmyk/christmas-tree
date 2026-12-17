@@ -2,6 +2,8 @@ appId: com.voxeltree.desktop
 productName: VoxelTree
 directories:
   output: ../release
+asarUnpack:
+  - win-notifications.ps1
 files:
   - main.cjs
   - preload.cjs
@@ -16,8 +18,8 @@ win:
     - target: nsis
       arch:
         - x64
-  artifactName: ${productName}-${version}-${arch}-${target}.${ext}
 nsis:
+  artifactName: ${productName}-Setup-${version}.${ext}
   oneClick: true
   perMachine: false
   allowToChangeInstallationDirectory: false
