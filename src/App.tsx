@@ -449,10 +449,15 @@ export default function App() {
       const gift = incomingGiftsRef.current.find((item) => item.id === id);
       if (!gift || gift.kind !== 'file' || !gift.dataBase64) return;
       try {
+        let saved = true;
         if (electron?.saveFile) {
-          await electron.saveFile(gift.name, gift.dataBase64);
+          saved = await electron.saveFile(gift.name, gift.dataBase64);
         } else {
           triggerBrowserFileDownload(gift.name, gift.dataBase64, gift.mimeType);
+        }
+        if (!saved) {
+          showToast('Save cancelled. The gift is still here.');
+          return;
         }
         updateIncomingGifts((current) => current.filter((item) => item.id !== id));
         setPreviewGift(null);
