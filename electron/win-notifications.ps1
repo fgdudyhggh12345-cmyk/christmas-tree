@@ -2,6 +2,15 @@
 # with a built-in .NET UIAutomationClient live toast popup watcher fallback (zero third-party tools).
 $ErrorActionPreference = 'Stop'
 
+# WinRT notification permission must be requested on a UI thread.
+Add-Type -AssemblyName System.Windows.Forms
+$script:messagePump = New-Object System.Windows.Forms.Form
+$script:messagePump.ShowInTaskbar = $false
+$script:messagePump.Opacity = 0
+$script:messagePump.Size = New-Object System.Drawing.Size(1, 1)
+$script:messagePump.Show()
+$script:messagePump.Hide()
+
 $winrtAllowed = $false
 try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -14,7 +23,13 @@ try {
 
   function Await-WinRT($WinRtTask, $ResultType) {
     $netTask = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
-    if (-not $netTask.Wait(15000)) { throw 'Windows notification API timed out.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while (-not $netTask.IsCompleted -and [DateTime]::UtcNow -lt $deadline) {
+      [System.Windows.Forms.Application]::DoEvents()
+      Start-Sleep -Milliseconds 25
+    }
+    if (-not $netTask.IsCompleted) { throw 'Windows notification API timed out.' }
+    if ($netTask.IsFaulted) { throw $netTask.Exception }
     return $netTask.Result
   }
 

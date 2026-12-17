@@ -316,7 +316,7 @@ function startWindowsNotificationWatcher() {
   try {
     const child = spawn(
       'powershell.exe',
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psScript],
+      ['-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', psScript],
       { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     notifProcess = child;

@@ -27,3 +27,13 @@ nsis:
   createStartMenuShortcut: true
 portable:
   artifactName: ${productName}-Portable.exe
+appx:
+  applicationId: VoxelTree
+  identityName: VoxelTree.Desktop
+  publisher: CN=VoxelTree Local
+  publisherDisplayName: VoxelTree
+  displayName: VoxelTree
+  capabilities:
+    - internetClient
+  artifactName: ${productName}-NotificationListener-${version}.${ext}
+appxManifestCreated: appx-manifest-hook.cjs

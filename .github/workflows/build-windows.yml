@@ -39,10 +39,29 @@ jobs:
           npm install --no-audit --no-fund
           npm run dist:win
 
-      - name: Upload Windows .exe build artifacts
+      - name: Create temporary AppX signing certificate
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=VoxelTree Local' -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy Exportable -KeyLength 2048 -NotAfter (Get-Date).AddDays(90)
+          $password = ConvertTo-SecureString 'VoxelTree-CI-Temporary' -AsPlainText -Force
+          Export-PfxCertificate -Cert $cert -FilePath (Join-Path $PWD 'release/VoxelTree-CI.pfx') -Password $password | Out-Null
+          Export-Certificate -Cert $cert -FilePath (Join-Path $PWD 'release/VoxelTree-Local.cer') | Out-Null
+          "WIN_CSC_LINK=$((Resolve-Path 'release/VoxelTree-CI.pfx').Path)" >> $env:GITHUB_ENV
+          "WIN_CSC_KEY_PASSWORD=VoxelTree-CI-Temporary" >> $env:GITHUB_ENV
+
+      - name: Build AppX package with notification-listener capability
+        working-directory: electron
+        shell: pwsh
+        run: npm run dist:win:notifications
+
+      - name: Upload Windows installers and notification package
         uses: actions/upload-artifact@v4
         with:
           name: VoxelTree-Windows-Overlay
           path: |
             release/VoxelTree-Portable.exe
             release/VoxelTree-Setup-*.exe
+            release/VoxelTree-NotificationListener-*.appx
+            release/VoxelTree-Local.cer
+            electron/Install-VoxelTree-AppX.ps1
