@@ -34,6 +34,7 @@ jobs:
           npm run test
           node --check electron/main.cjs
           node --check electron/appx-manifest-hook.cjs
+          node --test electron/appx-manifest-hook.test.cjs
 
       - name: Install Electron packager & build Windows executables
         working-directory: electron
