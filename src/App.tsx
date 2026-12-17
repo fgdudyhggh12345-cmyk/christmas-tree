@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { DesktopPackageModal } from './components/DesktopPackageModal';
+import { GiftPreviewModal } from './components/GiftPreviewModal';
 import { GiftsPopover } from './components/GiftsPopover';
 import { NotificationsPopover } from './components/NotificationsPopover';
 import { PairingPopover } from './components/PairingPopover';
@@ -63,7 +64,6 @@ import {
   markGiftSending,
   normalizeShareableUrl,
   receiveIncomingGift,
-  unwrapGiftFromPile,
 } from './utils/treeState';
 
 type ActivePanel = 'pairing' | 'notifications' | 'gifts' | 'settings' | 'package' | null;
@@ -144,7 +144,7 @@ export default function App() {
   );
   const [isDragOver, setIsDragOver] = useState(false);
   const [sendBurstTick, setSendBurstTick] = useState(0);
-  const [unwrappedCard, setUnwrappedCard] = useState<SharedGift | null>(null);
+  const [previewGift, setPreviewGift] = useState<SharedGift | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [clickThroughLocked, setClickThroughLocked] = useState(false);
   const [notifAccessStatus, setNotifAccessStatus] = useState<string>('unknown');
@@ -439,30 +439,43 @@ export default function App() {
     [dispatchGift, showToast],
   );
 
-  const handleUnwrapGift = useCallback(
-    async (id: string) => {
-      const { unwrapped, nextPile } = unwrapGiftFromPile(incomingGiftsRef.current, id);
-      if (!unwrapped) return;
-      incomingGiftsRef.current = nextPile;
-      setIncomingGifts(nextPile);
-      soundEngine.playGiftUnwrapChime();
+  const handlePreviewGift = useCallback((id: string) => {
+    const gift = incomingGiftsRef.current.find((item) => item.id === id);
+    if (gift) setPreviewGift(gift);
+  }, []);
 
-      if (unwrapped.kind === 'file' && unwrapped.dataBase64) {
+  const handleDownloadGift = useCallback(
+    async (id: string) => {
+      const gift = incomingGiftsRef.current.find((item) => item.id === id);
+      if (!gift || gift.kind !== 'file' || !gift.dataBase64) return;
+      try {
         if (electron?.saveFile) {
-          await electron.saveFile(unwrapped.name, unwrapped.dataBase64);
+          await electron.saveFile(gift.name, gift.dataBase64);
         } else {
-          triggerBrowserFileDownload(
-            unwrapped.name,
-            unwrapped.dataBase64,
-            unwrapped.mimeType,
-          );
+          triggerBrowserFileDownload(gift.name, gift.dataBase64, gift.mimeType);
         }
-        showToast(`Unwrapped & saved ${unwrapped.name}`);
-      } else if (unwrapped.kind === 'link' && unwrapped.url) {
-        setUnwrappedCard(unwrapped);
+        updateIncomingGifts((current) => current.filter((item) => item.id !== id));
+        setPreviewGift(null);
+        soundEngine.playGiftUnwrapChime();
+        showToast(`Saved ${gift.name}`);
+      } catch {
+        showToast(`Could not save ${gift.name}. The gift is still here to retry.`);
       }
     },
-    [electron, showToast],
+    [electron, showToast, updateIncomingGifts],
+  );
+
+  const handleOpenGiftLink = useCallback(
+    (id: string) => {
+      const gift = incomingGiftsRef.current.find((item) => item.id === id);
+      if (!gift || gift.kind !== 'link' || !gift.url) return;
+      window.open(gift.url, '_blank', 'noopener,noreferrer');
+      updateIncomingGifts((current) => current.filter((item) => item.id !== id));
+      setPreviewGift(null);
+      soundEngine.playGiftUnwrapChime();
+      showToast(`Opened ${gift.name}`);
+    },
+    [showToast, updateIncomingGifts],
   );
 
   // Drag & Drop files or URLs directly onto the floating tree
@@ -570,7 +583,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setActivePanel(null);
-        setUnwrappedCard(null);
+        setPreviewGift(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -696,7 +709,7 @@ export default function App() {
                   setActivePanel('notifications');
                 }}
                 onGiftClick={(id) => {
-                  handleUnwrapGift(id);
+                  handlePreviewGift(id);
                 }}
                 onHoverChange={setHoverInfo}
                 onStarClick={() => {
@@ -737,39 +750,7 @@ export default function App() {
               </button>
             </div>
 
-            {/* Transient Unwrapped Link Card or Status Toast */}
-            {unwrappedCard && unwrappedCard.url && (
-              <div
-                role="status"
-                className="mb-2 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-900/95 border border-amber-400/40 shadow-xl text-xs text-white max-w-[360px]"
-              >
-                <Gift className="w-4 h-4 text-amber-300 shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold truncate">{unwrappedCard.name}</p>
-                  <p className="text-slate-400 truncate">{unwrappedCard.url}</p>
-                </div>
-                <a
-                  href={unwrappedCard.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => setUnwrappedCard(null)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold whitespace-nowrap shrink-0"
-                >
-                  <span>Open</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setUnwrappedCard(null)}
-                  aria-label="Dismiss unwrapped link"
-                  className="p-1 text-slate-400 hover:text-white"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {toastMsg && !unwrappedCard && (
+            {toastMsg && !previewGift && (
               <div
                 role="status"
                 className="mb-2 px-3 py-1.5 rounded-lg bg-slate-900/92 border border-white/15 text-xs font-medium text-slate-100 shadow-lg max-w-[340px] truncate"
@@ -957,7 +938,7 @@ export default function App() {
                       outgoingQueue={outgoingQueue}
                       onSendLink={handleSendLink}
                       onSendFile={handleSendFile}
-                      onUnwrapGift={handleUnwrapGift}
+                      onPreviewGift={handlePreviewGift}
                       onOpenPairing={() => setActivePanel('pairing')}
                        onClearQueue={handleClearOutgoingQueue}
                        onRemoveQueuedGift={handleRemoveQueuedGift}
@@ -1131,6 +1112,12 @@ export default function App() {
           </>
         )}
       </div>
+      <GiftPreviewModal
+        gift={previewGift}
+        onClose={() => setPreviewGift(null)}
+        onDownload={handleDownloadGift}
+        onOpenLink={handleOpenGiftLink}
+      />
     </main>
   );
 }
