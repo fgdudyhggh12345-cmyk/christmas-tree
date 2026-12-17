@@ -1,5 +1,11 @@
 export type PairingRole = 'host' | 'guest';
 
+export interface TurnServerSettings {
+  urls: string[];
+  username: string;
+  credential: string;
+}
+
 export interface PairingConfig {
   roomCode: string;
   role: PairingRole;
