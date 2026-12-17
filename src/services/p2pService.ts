@@ -75,7 +75,7 @@ export class P2PService {
       const channelName = `vxtree-local-${config.roomCode}`;
       this.bc = new BroadcastChannel(channelName);
       this.bc.onmessage = (ev: MessageEvent<{ from: string; msg: P2PWireMessage }>) => {
-        if (!ev.data || ev.data.from === config.selfId) return;
+        if (!ev.data || ev.data.from !== config.remoteId) return;
         if (!this.bcPeerOnline) {
           this.bcPeerOnline = true;
           this.handlers.onStatusChange('online', 'Connected (Local P2P)');
