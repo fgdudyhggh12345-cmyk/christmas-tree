@@ -234,12 +234,13 @@ export class P2PService {
         disconnectTimer = null;
       }
     };
+    let handleIceStateChange = () => undefined;
     const stopWatchingIce = () => {
       clearDisconnectTimer();
       peerConnection?.removeEventListener('connectionstatechange', handleIceStateChange);
       peerConnection = null;
     };
-    const handleIceStateChange = () => {
+    handleIceStateChange = () => {
       if (!peerConnection) return;
       const state = peerConnection.connectionState;
       if (state === 'connected') {
