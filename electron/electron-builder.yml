@@ -1,0 +1,27 @@
+appId: com.voxeltree.desktop
+productName: VoxelTree
+directories:
+  output: ../release
+files:
+  - main.cjs
+  - preload.cjs
+  - win-notifications.ps1
+  - from: ../dist
+    to: dist
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+    - target: nsis
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-${arch}-${target}.${ext}
+nsis:
+  oneClick: true
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+portable:
+  artifactName: ${productName}-Portable.exe

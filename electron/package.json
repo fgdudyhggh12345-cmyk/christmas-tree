@@ -1,0 +1,15 @@
+{
+  "name": "voxeltree-desktop",
+  "version": "1.0.0",
+  "description": "Standalone zero-cost P2P Voxel Christmas Tree Windows desktop overlay",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --config electron-builder.yml --win"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  }
+}

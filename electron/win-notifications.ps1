@@ -1,0 +1,130 @@
+# Reads local Windows 10/11 notifications via built-in WinRT UserNotificationListener,
+# with a built-in .NET UIAutomationClient live toast popup watcher fallback (zero third-party tools).
+$ErrorActionPreference = 'SilentlyContinue'
+
+$winrtAllowed = $false
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  [Windows.UI.Notifications.Management.UserNotificationListener, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+  [Windows.UI.Notifications.NotificationKinds, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+
+  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+  })[0]
+
+  function Await-WinRT($WinRtTask, $ResultType) {
+    $netTask = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    return $netTask.Result
+  }
+
+  $listener = [Windows.UI.Notifications.Management.UserNotificationListener]::Current
+  $access = Await-WinRT ($listener.RequestAccessAsync()) ([Windows.UI.Notifications.Management.UserNotificationListenerAccessStatus])
+  $accessStr = "$access"
+  Write-Output (@{ type = 'status'; access = $accessStr } | ConvertTo-Json -Compress)
+  if ($accessStr -eq 'Allowed') {
+    $winrtAllowed = $true
+  }
+} catch {
+  Write-Output (@{ type = 'status'; access = 'Denied' } | ConvertTo-Json -Compress)
+}
+
+$seen = @{}
+
+if ($winrtAllowed) {
+  while ($true) {
+    try {
+      $notifs = Await-WinRT ($listener.GetNotificationsAsync([Windows.UI.Notifications.NotificationKinds]::Toast)) ([System.Collections.Generic.IReadOnlyList[Windows.UI.Notifications.UserNotification]])
+      foreach ($n in $notifs) {
+        $id = "win-$($n.Id)"
+        if (-not $seen.ContainsKey($id)) {
+          $seen[$id] = $true
+          $appName = $n.AppInfo.DisplayInfo.DisplayName
+          if (-not $appName) { $appName = 'Windows' }
+          $binding = $n.Notification.Visual.GetBinding([Windows.UI.Notifications.KnownNotificationBindings]::ToastGeneric)
+          $texts = $binding.GetTextElements()
+          $title = if ($texts.Count -ge 1) { $texts[0].Text } else { 'Notification' }
+          $bodyLines = @()
+          for ($i = 1; $i -lt $texts.Count; $i++) {
+            if ($texts[$i].Text) { $bodyLines += $texts[$i].Text }
+          }
+          $body = ($bodyLines -join "`n").Trim()
+          $payload = @{
+            type = 'notification'
+            id = $id
+            appName = $appName
+            title = $title
+            body = $body
+            timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+          } | ConvertTo-Json -Compress
+          Write-Output $payload
+        }
+      }
+    } catch {}
+    Start-Sleep -Seconds 2
+  }
+} else {
+  # Fallback for unpackaged .exe when Action Center listener access is Denied:
+  # Captures live Windows 10/11 toast banners via built-in .NET UIAutomationClient.
+  try {
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $winCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Window
+    )
+    $textCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Text
+    )
+
+    while ($true) {
+      try {
+        $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+        $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        foreach ($win in $windows) {
+          $cls = $win.Current.ClassName
+          $wName = $win.Current.Name
+          $isToastWindow = ($cls -eq 'Windows.UI.Core.CoreWindow' -and $wName -and ($wName -match 'notification|toast|banner')) -or ($wName -eq 'New notification')
+          if (-not $isToastWindow) { continue }
+
+          $textNodes = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textCond)
+          $lines = @()
+          foreach ($tn in $textNodes) {
+            $txt = ($tn.Current.Name).Trim()
+            if ($txt -and $txt -notin @('Close', 'Dismiss', 'Settings', 'Notification', 'New notification')) {
+              if ($lines.Count -eq 0 -or $lines[$lines.Count - 1] -ne $txt) {
+                $lines += $txt
+              }
+            }
+          }
+          if ($lines.Count -ge 2) {
+            $appName = $lines[0]
+            $title = $lines[1]
+            $body = if ($lines.Count -ge 3) { ($lines[2..($lines.Count - 1)] -join "`n").Trim() } else { '' }
+            $sig = "$appName|$title|$body"
+            $lastSeen = $seen[$sig]
+            if (-not $lastSeen -or ($nowMs - $lastSeen) -gt 20000) {
+              $seen[$sig] = $nowMs
+              $payload = @{
+                type = 'notification'
+                id = "toast-$nowMs-$([Math]::Abs($sig.GetHashCode()))"
+                appName = $appName
+                title = $title
+                body = $body
+                timestamp = $nowMs
+              } | ConvertTo-Json -Compress
+              Write-Output $payload
+            }
+          }
+        }
+      } catch {}
+      Start-Sleep -Milliseconds 650
+    }
+  } catch {
+    # Keep process alive quietly if UIAutomation is unavailable
+    while ($true) { Start-Sleep -Seconds 30 }
+  }
+}

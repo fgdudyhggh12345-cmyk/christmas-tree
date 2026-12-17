@@ -1,0 +1,6 @@
+{
+  "name": "VoxelTree",
+  "description": "Zero-cost peer-to-peer voxel Christmas tree Windows desktop overlay widget for private notification ornaments and shared friend gifts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
