@@ -259,8 +259,10 @@ export class P2PService {
       return;
     }
     if (msg.type === 'gift-ack') {
-      this.completedGiftAcks.add(msg.giftId);
-      this.handlers.onGiftAck(msg.giftId);
+      if (this.pendingChunkAcks.has(msg.giftId)) {
+        this.completedGiftAcks.add(msg.giftId);
+        this.handlers.onGiftAck(msg.giftId);
+      }
       return;
     }
     if (msg.type === 'gift-chunk-ack') {
@@ -389,12 +391,13 @@ export class P2PService {
       return false;
     } finally {
       this.pendingChunkAcks.delete(gift.id);
-      if (!this.cancelledGiftIds.has(gift.id)) this.completedGiftAcks.delete(gift.id);
+      this.completedGiftAcks.delete(gift.id);
+      this.cancelledGiftIds.delete(gift.id);
     }
   }
 
   public cancelGift(giftId: string) {
-    this.cancelledGiftIds.add(giftId);
+    if (this.pendingChunkAcks.has(giftId)) this.cancelledGiftIds.add(giftId);
     this.sendWire({ type: 'gift-cancel', giftId });
     this.incomingAssemblies.delete(giftId);
   }
@@ -407,7 +410,6 @@ export class P2PService {
     this.incomingAssemblies.clear();
     this.pendingChunkAcks.clear();
     this.completedGiftAcks.clear();
-    this.completedIncoming.clear();
     if (this.conn) {
       try {
         this.conn.close();
