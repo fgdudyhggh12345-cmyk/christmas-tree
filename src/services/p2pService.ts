@@ -310,7 +310,7 @@ export class P2PService {
     }
     this.reconnectTimer = window.setInterval(() => {
       if (this.destroyed || !this.config) return;
-      if (!this.conn || !this.conn.open) {
+      if (!this.isWebRtcUsable(this.conn)) {
         this.dialRemote();
       }
     }, 9000);
