@@ -28,6 +28,7 @@ jobs:
           npm install --no-audit --no-fund
           npm run build
           npm run lint
+          node --check electron/main.cjs
 
       - name: Install Electron packager & build Windows executables
         working-directory: electron
