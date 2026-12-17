@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, Link2, RefreshCw, Unlink, X } from 'lucide-react';
-import type { ConnectionStatus, PairingConfig, QueuedOutgoingGift } from '../types/voxelTree';
+import type { ConnectionStatus, PairingConfig, QueuedOutgoingGift, TurnServerSettings } from '../types/voxelTree';
 import { createPairingConfig, generateRoomCode, isValidRoomCode, normalizeRoomCode } from '../utils/pairing';
 import { getPendingQueueCount } from '../utils/treeState';
 
@@ -9,7 +9,9 @@ interface PairingPopoverProps {
   status: ConnectionStatus;
   statusDetail: string;
   outgoingQueue: QueuedOutgoingGift[];
+  turnSettings: TurnServerSettings | null;
   onSetPairing: (config: PairingConfig | null) => void;
+  onSaveTurnSettings: (settings: TurnServerSettings | null) => void;
   onClose: () => void;
 }
 
@@ -18,12 +20,19 @@ export function PairingPopover({
   status,
   statusDetail,
   outgoingQueue,
+  turnSettings,
   onSetPairing,
+  onSaveTurnSettings,
   onClose,
 }: PairingPopoverProps) {
   const [codeInput, setCodeInput] = useState('');
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [showTurnForm, setShowTurnForm] = useState(false);
+  const [turnUrls, setTurnUrls] = useState(turnSettings?.urls.join('\n') ?? '');
+  const [turnUsername, setTurnUsername] = useState(turnSettings?.username ?? '');
+  const [turnCredential, setTurnCredential] = useState(turnSettings?.credential ?? '');
+  const [turnError, setTurnError] = useState('');
 
   const pendingCount = getPendingQueueCount(outgoingQueue);
 
@@ -45,6 +54,30 @@ export function PairingPopover({
     const cfg = createPairingConfig(normalized, 'guest');
     onSetPairing(cfg);
     setCodeInput('');
+  };
+
+  const handleSaveTurnSettings = () => {
+    const urls = turnUrls
+      .split(/\r?\n/)
+      .map((url) => url.trim())
+      .filter(Boolean);
+
+    if (!urls.length || urls.some((url) => !/^turns?:/i.test(url))) {
+      setTurnError('Enter at least one valid TURN URL (turn: or turns:), one per line.');
+      return;
+    }
+    if (!turnUsername.trim() || !turnCredential.trim()) {
+      setTurnError('Enter the TURN username and credential supplied by your relay provider.');
+      return;
+    }
+
+    setTurnError('');
+    onSaveTurnSettings({
+      urls,
+      username: turnUsername.trim(),
+      credential: turnCredential.trim(),
+    });
+    setShowTurnForm(false);
   };
 
   const handleCopy = async () => {
@@ -88,7 +121,7 @@ export function PairingPopover({
         <div>
           <h2 className="text-sm font-semibold text-white">Pair Your Tree</h2>
           <p className="text-xs text-slate-400">
-            Zero-cost WebRTC P2P across any two PCs
+            WebRTC direct connection with optional TURN relay for different networks
           </p>
         </div>
         <button
@@ -136,6 +169,98 @@ export function PairingPopover({
               {pendingCount} {pendingCount === 1 ? 'gift is' : 'gifts are'} queued locally and will deliver automatically once your friend comes online.
             </div>
           )}
+
+          <div className="rounded-lg border border-white/10 bg-slate-800/60 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-white">Cross-network relay (TURN)</p>
+                <p className="text-[11px] text-slate-400">
+                  {turnSettings ? 'Configured on this device' : 'Not configured on this device'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setTurnError('');
+                  setShowTurnForm((visible) => !visible);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white"
+              >
+                {showTurnForm ? 'Close' : turnSettings ? 'Edit' : 'Configure'}
+              </button>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              TURN relays data when a direct connection is blocked by a router or firewall.
+              Configure the same provider on both PCs. Credentials are stored locally on this device.
+            </p>
+
+            {showTurnForm && (
+              <div className="space-y-2 pt-1">
+                <label className="block text-[11px] font-medium text-slate-300" htmlFor="turn-server-urls">
+                  TURN server URLs (one per line)
+                </label>
+                <textarea
+                  id="turn-server-urls"
+                  rows={4}
+                  value={turnUrls}
+                  onChange={(event) => setTurnUrls(event.target.value)}
+                  placeholder={'turn:standard.relay.metered.ca:80\nturn:standard.relay.metered.ca:80?transport=tcp\nturn:standard.relay.metered.ca:443\nturns:standard.relay.metered.ca:443?transport=tcp'}
+                  className="w-full resize-y rounded-lg bg-slate-950 border border-white/15 px-2.5 py-2 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400"
+                />
+                <label className="block text-[11px] font-medium text-slate-300" htmlFor="turn-server-username">
+                  TURN username
+                </label>
+                <input
+                  id="turn-server-username"
+                  value={turnUsername}
+                  onChange={(event) => setTurnUsername(event.target.value)}
+                  autoComplete="off"
+                  placeholder="Provider-issued username"
+                  className="w-full rounded-lg bg-slate-950 border border-white/15 px-2.5 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400"
+                />
+                <label className="block text-[11px] font-medium text-slate-300" htmlFor="turn-server-credential">
+                  TURN password / credential
+                </label>
+                <input
+                  id="turn-server-credential"
+                  type="password"
+                  value={turnCredential}
+                  onChange={(event) => setTurnCredential(event.target.value)}
+                  autoComplete="new-password"
+                  placeholder="Provider-issued TURN credential"
+                  className="w-full rounded-lg bg-slate-950 border border-white/15 px-2.5 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400"
+                />
+                {turnError && <p className="text-[11px] text-rose-300">{turnError}</p>}
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  {turnSettings ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSaveTurnSettings(null);
+                        setTurnUrls('');
+                        setTurnUsername('');
+                        setTurnCredential('');
+                        setShowTurnForm(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-200"
+                    >
+                      Remove relay
+                    </button>
+                  ) : <span />}
+                  <button
+                    type="button"
+                    onClick={handleSaveTurnSettings}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white"
+                  >
+                    Save and reconnect
+                  </button>
+                </div>
+                <p className="text-[10px] leading-relaxed text-slate-500">
+                  Use TURN credentials, not your provider account password or API secret.
+                </p>
+              </div>
+            )}
+          </div>
 
           <div className="flex items-center justify-between gap-2 pt-1">
             <button
