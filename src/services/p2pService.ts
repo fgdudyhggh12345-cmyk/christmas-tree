@@ -234,7 +234,7 @@ export class P2PService {
         disconnectTimer = null;
       }
     };
-    let handleIceStateChange = () => undefined;
+    let handleIceStateChange: () => void = () => {};
     const stopWatchingIce = () => {
       clearDisconnectTimer();
       peerConnection?.removeEventListener('connectionstatechange', handleIceStateChange);
