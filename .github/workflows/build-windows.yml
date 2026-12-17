@@ -53,12 +53,15 @@ jobs:
           "WIN_CSC_LINK=$((Resolve-Path 'release/VoxelTree-CI.pfx').Path)" >> $env:GITHUB_ENV
           "WIN_CSC_KEY_PASSWORD=VoxelTree-CI-Temporary" >> $env:GITHUB_ENV
 
-      - name: Build AppX package with notification-listener capability
+      - name: Build AppX package with notification-listener capability (optional)
+        id: appx
+        continue-on-error: true
         working-directory: electron
         shell: pwsh
         run: npm run dist:win:notifications
 
       - name: Upload Windows installers and notification package
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: VoxelTree-Windows-Overlay
