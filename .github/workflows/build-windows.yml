@@ -46,7 +46,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
-          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=VoxelTree Local' -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy Exportable -KeyLength 2048 -NotAfter (Get-Date).AddDays(365)
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=VoxelTree Local' -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy Exportable -KeyLength 2048 -NotAfter (Get-Date).AddDays(3650)
           $password = ConvertTo-SecureString 'VoxelTree-CI-Temporary' -AsPlainText -Force
           Export-PfxCertificate -Cert $cert -FilePath (Join-Path $PWD 'release/VoxelTree-CI.pfx') -Password $password | Out-Null
           Export-Certificate -Cert $cert -FilePath (Join-Path $PWD 'release/VoxelTree-Local.cer') | Out-Null
