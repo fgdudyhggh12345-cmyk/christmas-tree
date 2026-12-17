@@ -153,6 +153,8 @@ export default function App() {
   const incomingGiftsRef = useRef<SharedGift[]>(incomingGifts);
   const outgoingQueueRef = useRef<QueuedOutgoingGift[]>(outgoingQueue);
   const flushingRef = useRef(false);
+  const flushRequestedRef = useRef(false);
+  const flushOutgoingQueueRef = useRef<() => void>(() => undefined);
   const sampleIdxRef = useRef(0);
 
   const updateIncomingGifts = useCallback((update: (current: SharedGift[]) => SharedGift[]) => {
@@ -170,7 +172,13 @@ export default function App() {
 
   const flushOutgoingQueue = useCallback(async () => {
     const svc = p2pRef.current;
-    if (!svc || !svc.isConnected() || flushingRef.current) return;
+    if (!svc || !svc.isConnected()) return;
+    if (flushingRef.current) {
+      // A reconnect can happen while the previous send is still unwinding.
+      // Remember the request so it is not lost when that send releases the lock.
+      flushRequestedRef.current = true;
+      return;
+    }
     flushingRef.current = true;
     try {
       // Read from the live queue each iteration so new items added mid-transfer
@@ -189,8 +197,19 @@ export default function App() {
       }
     } finally {
       flushingRef.current = false;
+      if (flushRequestedRef.current) {
+        flushRequestedRef.current = false;
+        // Re-run after the active sender has released its lock. This closes
+        // the race where the online event arrived just before the old send exited.
+        window.setTimeout(() => {
+          if (p2pRef.current?.isConnected()) flushOutgoingQueueRef.current();
+        }, 0);
+      }
     }
   }, [updateOutgoingQueue]);
+  flushOutgoingQueueRef.current = () => {
+    void flushOutgoingQueue();
+  };
 
   // Sync mute state with Web Audio engine
   useEffect(() => {
