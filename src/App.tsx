@@ -732,7 +732,7 @@ export default function App() {
                 <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-slate-900/92 border border-white/15 text-xs text-white shadow-lg whitespace-nowrap max-w-[280px] truncate">
                   {hoveredNotification
                     ? `Ornament: ${hoveredNotification.title}`
-                    : `Click to unwrap: ${hoveredGift?.name}`}
+                    : `Click to preview: ${hoveredGift?.name}`}
                 </div>
               )}
 
