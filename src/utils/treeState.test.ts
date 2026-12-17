@@ -5,6 +5,7 @@ import {
   clampWidgetPosition,
   clampWidgetScaleSize,
   createOutgoingGift,
+  clearPendingOutgoingGifts,
   dismissNotificationOrnament,
   enqueueGiftForDelivery,
   formatFileSize,
@@ -15,6 +16,8 @@ import {
   markGiftSending,
   normalizeShareableUrl,
   receiveIncomingGift,
+  removePendingOutgoingGift,
+  requeueInterruptedGifts,
   unwrapGiftFromPile,
 } from './treeState';
 
@@ -101,6 +104,20 @@ test('offline delivery queue transitions through queued -> sending -> retry -> d
   queue = markGiftDelivered(queue, 'out-1');
   assert.equal(queue[0].status, 'delivered');
   assert.equal(getPendingQueueCount(queue), 0);
+});
+
+test('interrupted transfers are requeued and pending items can be cleared', () => {
+  const first = createOutgoingGift({ id: 'out-a', kind: 'link', name: 'A', url: 'https://a.example' });
+  const second = createOutgoingGift({ id: 'out-b', kind: 'link', name: 'B', url: 'https://b.example' });
+  let queue = enqueueGiftForDelivery([], first);
+  queue = enqueueGiftForDelivery(queue, second);
+  queue = markGiftSending(queue, 'out-a', 1000);
+  queue = requeueInterruptedGifts(queue);
+  assert.equal(queue.find((item) => item.id === 'out-a')?.status, 'queued');
+  queue = removePendingOutgoingGift(queue, 'out-b');
+  assert.equal(queue.some((item) => item.id === 'out-b'), false);
+  queue = clearPendingOutgoingGifts(queue);
+  assert.equal(queue.length, 0);
 });
 
 test('URL validation and widget bounds clamping work accurately', () => {
