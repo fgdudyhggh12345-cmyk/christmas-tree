@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Eye, ExternalLink, FileUp, Gift, Link2, Send, Trash2, X } from 'lucide-react';
+import { Eye, FileUp, Gift, Send, Trash2, X } from 'lucide-react';
 import type { ConnectionStatus, PairingConfig, QueuedOutgoingGift, SharedGift } from '../types/voxelTree';
 import { formatFileSize, GIFT_PALETTES, isValidShareableUrl, normalizeShareableUrl } from '../utils/treeState';
 
