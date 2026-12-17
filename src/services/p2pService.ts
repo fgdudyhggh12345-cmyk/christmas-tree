@@ -4,6 +4,7 @@ import type {
   P2PWireMessage,
   PairingConfig,
   SharedGift,
+  TurnServerSettings,
 } from '../types/voxelTree';
 
 const CHUNK_SIZE = 16384; // 16 KB safe WebRTC DataChannel chunk size
@@ -38,6 +39,7 @@ export class P2PService {
   private bc: BroadcastChannel | null = null;
   private bcPeerOnline: boolean = false;
   private config: PairingConfig | null = null;
+  private turnServerSettings: TurnServerSettings | null = null;
   private handlers: P2PHandlers;
   private reconnectTimer: number | null = null;
   private incomingAssemblies = new Map<string, IncomingAssembly>();
@@ -54,6 +56,13 @@ export class P2PService {
 
   public updateHandlers(handlers: P2PHandlers) {
     this.handlers = handlers;
+  }
+
+  public setTurnServerSettings(settings: TurnServerSettings | null) {
+    this.turnServerSettings = settings;
+    // ICE servers are captured when PeerJS creates the RTCPeerConnection.
+    // Re-create the peer so updated TURN credentials take effect immediately.
+    if (this.config) this.connect(this.config);
   }
 
   public connect(config: PairingConfig | null) {
@@ -107,7 +116,17 @@ export class P2PService {
         path: '/',
         secure: true,
         config: {
-          iceServers: ICE_SERVERS,
+          iceServers: [
+            ...ICE_SERVERS,
+            ...(this.turnServerSettings
+              ? [{
+                  urls: this.turnServerSettings.urls,
+                  username: this.turnServerSettings.username,
+                  credential: this.turnServerSettings.credential,
+                }]
+              : []),
+          ],
+          iceCandidatePoolSize: 4,
         },
       });
 
@@ -174,7 +193,11 @@ export class P2PService {
     if (!this.peer || this.peer.destroyed || this.peer.disconnected) {
       return;
     }
-    if (this.conn && this.conn.open) return;
+    if (this.isWebRtcUsable(this.conn)) return;
+    if (this.conn) {
+      try { this.conn.close(); } catch {}
+      this.conn = null;
+    }
     try {
       const outgoing = this.peer.connect(this.config.remoteId, {
         reliable: true,
@@ -186,15 +209,67 @@ export class P2PService {
     }
   }
 
+  private isWebRtcUsable(connection: DataConnection | null): boolean {
+    if (!connection?.open) return false;
+    const state = connection.peerConnection?.connectionState;
+    return state !== 'disconnected' && state !== 'failed' && state !== 'closed';
+  }
+
   private attachConnection(connection: DataConnection) {
-    if (this.conn && this.conn !== connection && this.conn.open) {
-      connection.close();
-      return;
+    if (this.conn && this.conn !== connection) {
+      if (this.isWebRtcUsable(this.conn)) {
+        connection.close();
+        return;
+      }
+      try { this.conn.close(); } catch {}
+      this.conn = null;
     }
     this.conn = connection;
 
+    let peerConnection: RTCPeerConnection | null = null;
+    let disconnectTimer: number | null = null;
+    const clearDisconnectTimer = () => {
+      if (disconnectTimer !== null) {
+        window.clearTimeout(disconnectTimer);
+        disconnectTimer = null;
+      }
+    };
+    let handleIceStateChange: () => void = () => {};
+    const stopWatchingIce = () => {
+      clearDisconnectTimer();
+      peerConnection?.removeEventListener('connectionstatechange', handleIceStateChange);
+      peerConnection = null;
+    };
+    handleIceStateChange = () => {
+      if (!peerConnection) return;
+      const state = peerConnection.connectionState;
+      if (state === 'connected') {
+        clearDisconnectTimer();
+        return;
+      }
+      if (state === 'failed' || state === 'closed') {
+        clearDisconnectTimer();
+        connection.close();
+        return;
+      }
+      if (state === 'disconnected' && disconnectTimer === null) {
+        // Brief Wi-Fi/mobile handoffs often recover by themselves. Give ICE
+        // time to heal, then close the stale channel so the host can redial.
+        disconnectTimer = window.setTimeout(() => {
+          disconnectTimer = null;
+          if (this.conn === connection &&
+              peerConnection?.connectionState === 'disconnected') {
+            connection.close();
+          }
+        }, 12000);
+      }
+    };
+
     connection.on('open', () => {
       if (this.destroyed || !this.config) return;
+      peerConnection = connection.peerConnection || null;
+      peerConnection?.addEventListener('connectionstatechange', handleIceStateChange);
+      handleIceStateChange();
       this.handlers.onStatusChange('online', 'Connected P2P');
       connection.send({
         type: 'hello',
@@ -209,15 +284,17 @@ export class P2PService {
     });
 
     connection.on('close', () => {
+      stopWatchingIce();
       if (this.conn === connection) {
         this.conn = null;
       }
       if (!this.destroyed && !this.bcPeerOnline && this.config) {
-        this.handlers.onStatusChange('friend-offline', 'Friend is offline');
+        this.handlers.onStatusChange('friend-offline', 'Connection interrupted. Reconnecting...');
       }
     });
 
     connection.on('error', () => {
+      stopWatchingIce();
       if (this.conn === connection) {
         this.conn = null;
       }
@@ -233,14 +310,14 @@ export class P2PService {
     }
     this.reconnectTimer = window.setInterval(() => {
       if (this.destroyed || !this.config) return;
-      if (!this.conn || !this.conn.open) {
+      if (!this.isWebRtcUsable(this.conn)) {
         this.dialRemote();
       }
     }, 9000);
   }
 
   private sendWire(msg: P2PWireMessage, prefer?: 'webrtc' | 'broadcast'): boolean {
-    if (prefer !== 'broadcast' && this.conn && this.conn.open) {
+    if (prefer !== 'broadcast' && this.isWebRtcUsable(this.conn)) {
       try {
         this.conn.send(msg);
         return true;
@@ -348,7 +425,7 @@ export class P2PService {
   }
 
   public isConnected(): boolean {
-    return Boolean((this.conn && this.conn.open) || this.bcPeerOnline);
+    return this.isWebRtcUsable(this.conn) || this.bcPeerOnline;
   }
 
   private async waitForChunkAcks(giftId: string, indexes: number[], timeoutMs: number): Promise<boolean> {
