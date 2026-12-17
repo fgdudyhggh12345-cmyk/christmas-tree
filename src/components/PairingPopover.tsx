@@ -142,37 +142,6 @@ export function PairingPopover({
           </p>
 
           <div className="flex items-center justify-between gap-2 pt-1">
-                  {turnSettings ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSaveTurnSettings(null);
-                        setTurnUrls('');
-                        setTurnUsername('');
-                        setTurnCredential('');
-                        setShowTurnForm(false);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-200"
-                    >
-                      Remove relay
-                    </button>
-                  ) : <span />}
-                  <button
-                    type="button"
-                    onClick={handleSaveTurnSettings}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white"
-                  >
-                    Save and reconnect
-                  </button>
-                </div>
-                <p className="text-[10px] leading-relaxed text-slate-500">
-                  Use TURN credentials, not your provider account password or API secret.
-                </p>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-1">
             <button
               type="button"
               onClick={handleGenerate}
