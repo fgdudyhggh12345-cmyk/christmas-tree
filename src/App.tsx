@@ -134,6 +134,7 @@ export default function App() {
 
   const [incomingGifts, setIncomingGifts] = useState<SharedGift[]>([]);
   const [outgoingQueue, setOutgoingQueue] = useState<QueuedOutgoingGift[]>([]);
+  const [outgoingQueueHydrated, setOutgoingQueueHydrated] = useState(false);
   const [activePanel, setActivePanel] = useState<ActivePanel>(null);
   const [toolbarVisible, setToolbarVisible] = useState(true);
   const [highlightedNotifId, setHighlightedNotifId] = useState<string | null>(null);
@@ -206,11 +207,15 @@ export default function App() {
     loadOutgoingQueue().then((q) => {
       if (alive) {
         const recovered = requeueInterruptedGifts(q);
-        outgoingQueueRef.current = recovered;
-        setOutgoingQueue(recovered);
-        if (recovered.some((item, index) => item !== q[index])) {
-          void saveOutgoingQueue(recovered);
-        }
+        const liveQueue = outgoingQueueRef.current;
+        const merged = [
+          ...recovered,
+          ...liveQueue.filter((liveItem) => !recovered.some((savedItem) => savedItem.id === liveItem.id)),
+        ];
+        outgoingQueueRef.current = merged;
+        setOutgoingQueue(merged);
+        setOutgoingQueueHydrated(true);
+        if (merged !== q) void saveOutgoingQueue(merged);
         if (p2pRef.current?.isConnected()) void flushOutgoingQueue();
       }
     });
@@ -221,8 +226,9 @@ export default function App() {
 
   useEffect(() => {
     outgoingQueueRef.current = outgoingQueue;
-    saveOutgoingQueue(outgoingQueue);
-  }, [outgoingQueue]);
+    // Do not write the initial empty state over IndexedDB before hydration finishes.
+    if (outgoingQueueHydrated) void saveOutgoingQueue(outgoingQueue);
+  }, [outgoingQueue, outgoingQueueHydrated]);
 
   useEffect(() => {
     saveIncomingGifts(incomingGifts);
