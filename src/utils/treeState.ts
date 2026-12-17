@@ -181,6 +181,20 @@ export function markGiftQueuedRetry(
   );
 }
 
+export function requeueInterruptedGifts(queue: QueuedOutgoingGift[]): QueuedOutgoingGift[] {
+  return queue.map((item) => item.status === 'sending'
+    ? { ...item, status: 'queued', error: 'Transfer interrupted. It will retry when connected.' }
+    : item);
+}
+
+export function removePendingOutgoingGift(queue: QueuedOutgoingGift[], giftId: string): QueuedOutgoingGift[] {
+  return queue.filter((item) => item.id !== giftId || item.status === 'delivered');
+}
+
+export function clearPendingOutgoingGifts(queue: QueuedOutgoingGift[]): QueuedOutgoingGift[] {
+  return queue.filter((item) => item.status === 'delivered');
+}
+
 export function getPendingQueueCount(queue: QueuedOutgoingGift[]): number {
   return queue.filter((q) => q.status === 'queued' || q.status === 'sending').length;
 }

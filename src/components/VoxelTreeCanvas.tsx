@@ -9,6 +9,7 @@ interface VoxelTreeCanvasProps {
   sendBurstTick: number;
   onOrnamentClick: (id: string) => void;
   onGiftClick: (id: string) => void;
+  onStarClick?: () => void;
   onHoverChange?: (hover: { kind: 'ornament' | 'gift'; id: string } | null) => void;
 }
 
@@ -19,20 +20,22 @@ export function VoxelTreeCanvas({
   sendBurstTick,
   onOrnamentClick,
   onGiftClick,
+  onStarClick,
   onHoverChange,
 }: VoxelTreeCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<VoxelTreeScene | null>(null);
-  const callbacksRef = useRef({ onOrnamentClick, onGiftClick, onHoverChange });
+  const callbacksRef = useRef({ onOrnamentClick, onGiftClick, onStarClick, onHoverChange });
 
   useEffect(() => {
-    callbacksRef.current = { onOrnamentClick, onGiftClick, onHoverChange };
+    callbacksRef.current = { onOrnamentClick, onGiftClick, onStarClick, onHoverChange };
     sceneRef.current?.setCallbacks({
       onOrnamentClick: (id) => callbacksRef.current.onOrnamentClick(id),
       onGiftClick: (id) => callbacksRef.current.onGiftClick(id),
+      onStarClick: () => callbacksRef.current.onStarClick?.(),
       onHoverChange: (h) => callbacksRef.current.onHoverChange?.(h),
     });
-  }, [onOrnamentClick, onGiftClick, onHoverChange]);
+  }, [onOrnamentClick, onGiftClick, onStarClick, onHoverChange]);
 
   // Mount WebGLRenderer once
   useEffect(() => {
@@ -41,6 +44,7 @@ export function VoxelTreeCanvas({
     const scene = new VoxelTreeScene(el, {
       onOrnamentClick: (id) => callbacksRef.current.onOrnamentClick(id),
       onGiftClick: (id) => callbacksRef.current.onGiftClick(id),
+      onStarClick: () => callbacksRef.current.onStarClick?.(),
       onHoverChange: (h) => callbacksRef.current.onHoverChange?.(h),
     });
     sceneRef.current = scene;

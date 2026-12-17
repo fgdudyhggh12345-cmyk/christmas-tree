@@ -66,5 +66,7 @@ export type P2PWireMessage =
   | { type: 'hello'; roomCode: string; timestamp: number }
   | { type: 'gift-meta'; giftId: string; kind: 'link' | 'file'; name: string; url?: string; mimeType?: string; size?: number; totalChunks: number; colorIndex: number; createdAt: number }
   | { type: 'gift-chunk'; giftId: string; index: number; data: string }
+  | { type: 'gift-chunk-ack'; giftId: string; index: number }
   | { type: 'gift-end'; giftId: string }
+  | { type: 'gift-cancel'; giftId: string }
   | { type: 'gift-ack'; giftId: string };

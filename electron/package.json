@@ -6,7 +6,8 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --config electron-builder.yml --win"
+    "dist:win": "electron-builder --config electron-builder.yml --win",
+    "dist:win:notifications": "electron-builder --config electron-builder.yml --win appx"
   },
   "devDependencies": {
     "electron": "^35.0.0",

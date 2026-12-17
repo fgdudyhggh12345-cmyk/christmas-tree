@@ -88,7 +88,7 @@ export function PairingPopover({
         <div>
           <h2 className="text-sm font-semibold text-white">Pair Your Tree</h2>
           <p className="text-xs text-slate-400">
-            Zero-cost WebRTC P2P across any two PCs
+            Automatic connection across local and different networks
           </p>
         </div>
         <button
@@ -136,6 +136,10 @@ export function PairingPopover({
               {pendingCount} {pendingCount === 1 ? 'gift is' : 'gifts are'} queued locally and will deliver automatically once your friend comes online.
             </div>
           )}
+
+          <p className="text-[11px] leading-relaxed text-slate-400">
+            Cross-network relay is enabled automatically when a direct connection cannot be established.
+          </p>
 
           <div className="flex items-center justify-between gap-2 pt-1">
             <button

@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ExternalLink, FileUp, Gift, Link2, Send, X } from 'lucide-react';
+import { Eye, FileUp, Gift, Send, Trash2, X } from 'lucide-react';
 import type { ConnectionStatus, PairingConfig, QueuedOutgoingGift, SharedGift } from '../types/voxelTree';
 import { formatFileSize, GIFT_PALETTES, isValidShareableUrl, normalizeShareableUrl } from '../utils/treeState';
 
@@ -10,8 +10,10 @@ interface GiftsPopoverProps {
   outgoingQueue: QueuedOutgoingGift[];
   onSendLink: (url: string, label?: string) => void;
   onSendFile: (file: File) => void;
-  onUnwrapGift: (id: string) => void;
+  onPreviewGift: (id: string) => void;
   onOpenPairing: () => void;
+  onClearQueue: () => void;
+  onRemoveQueuedGift: (id: string) => void;
   onClose: () => void;
 }
 
@@ -22,8 +24,10 @@ export function GiftsPopover({
   outgoingQueue,
   onSendLink,
   onSendFile,
-  onUnwrapGift,
+  onPreviewGift,
   onOpenPairing,
+  onClearQueue,
+  onRemoveQueuedGift,
   onClose,
 }: GiftsPopoverProps) {
   const [urlInput, setUrlInput] = useState('');
@@ -175,12 +179,12 @@ export function GiftsPopover({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onUnwrapGift(g.id)}
+                    onClick={() => onPreviewGift(g.id)}
                     aria-label={`Unwrap gift ${g.name}`}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950 transition-colors whitespace-nowrap shrink-0"
                   >
-                    {g.kind === 'link' ? <Link2 className="w-3 h-3" /> : <ExternalLink className="w-3 h-3" />}
-                    <span>Unwrap</span>
+                    <Eye className="w-3 h-3" />
+                    <span>Preview</span>
                   </button>
                 </li>
               );
@@ -190,19 +194,32 @@ export function GiftsPopover({
 
         {pendingOutgoing.length > 0 && (
           <div className="pt-2 border-t border-white/10">
-            <p className="text-xs text-amber-300 font-medium mb-1">
-              Queued Outgoing ({pendingOutgoing.length})
-            </p>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <p className="text-xs text-amber-300 font-medium">Outgoing Queue ({pendingOutgoing.length})</p>
+              <button type="button" onClick={onClearQueue}
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-rose-200 hover:bg-rose-500/15 transition-colors"
+                aria-label="Clear all pending outgoing transfers">
+                <Trash2 className="w-3 h-3" /><span>Clear queue</span>
+              </button>
+            </div>
             <ul className="space-y-1 max-h-[84px] overflow-y-auto">
               {pendingOutgoing.map((q) => (
                 <li
                   key={q.id}
                   className="flex items-center justify-between text-xs text-slate-300 bg-slate-800/40 rounded px-2 py-1"
                 >
-                  <span className="truncate">{q.gift.name}</span>
-                  <span className="text-amber-200 shrink-0 ml-2">
-                    {q.status === 'sending' ? 'Sending...' : 'Queued'}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate">{q.gift.name}</p>
+                    <p className="text-[10px] text-slate-500 truncate">
+                      {q.status === 'sending' ? 'Transferring · waiting for confirmation' : q.error || 'Waiting for connection'}
+                    </p>
+                  </div>
+                  <span className="text-amber-200 shrink-0 ml-2">{q.status === 'sending' ? 'Sending' : 'Queued'}</span>
+                  <button type="button" onClick={() => onRemoveQueuedGift(q.id)}
+                    aria-label={`Remove ${q.gift.name} from outgoing queue`}
+                    className="p-1 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/10 shrink-0">
+                    <X className="w-3 h-3" />
+                  </button>
                 </li>
               ))}
             </ul>

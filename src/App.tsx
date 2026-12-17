@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { DesktopPackageModal } from './components/DesktopPackageModal';
+import { GiftPreviewModal } from './components/GiftPreviewModal';
 import { GiftsPopover } from './components/GiftsPopover';
 import { NotificationsPopover } from './components/NotificationsPopover';
 import { PairingPopover } from './components/PairingPopover';
@@ -53,6 +54,9 @@ import {
   createOutgoingGift,
   dismissNotificationOrnament,
   enqueueGiftForDelivery,
+  clearPendingOutgoingGifts,
+  removePendingOutgoingGift,
+  requeueInterruptedGifts,
   getPendingQueueCount,
   isValidShareableUrl,
   markGiftDelivered,
@@ -60,7 +64,6 @@ import {
   markGiftSending,
   normalizeShareableUrl,
   receiveIncomingGift,
-  unwrapGiftFromPile,
 } from './utils/treeState';
 
 type ActivePanel = 'pairing' | 'notifications' | 'gifts' | 'settings' | 'package' | null;
@@ -130,23 +133,83 @@ export default function App() {
   });
 
   const [incomingGifts, setIncomingGifts] = useState<SharedGift[]>([]);
+  const [incomingGiftsHydrated, setIncomingGiftsHydrated] = useState(false);
   const [outgoingQueue, setOutgoingQueue] = useState<QueuedOutgoingGift[]>([]);
+  const [outgoingQueueHydrated, setOutgoingQueueHydrated] = useState(false);
   const [activePanel, setActivePanel] = useState<ActivePanel>(null);
+  const [toolbarVisible, setToolbarVisible] = useState(true);
   const [highlightedNotifId, setHighlightedNotifId] = useState<string | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ kind: 'ornament' | 'gift'; id: string } | null>(
     null,
   );
   const [isDragOver, setIsDragOver] = useState(false);
   const [sendBurstTick, setSendBurstTick] = useState(0);
-  const [unwrappedCard, setUnwrappedCard] = useState<SharedGift | null>(null);
+  const [previewGift, setPreviewGift] = useState<SharedGift | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [clickThroughLocked, setClickThroughLocked] = useState(false);
   const [notifAccessStatus, setNotifAccessStatus] = useState<string>('unknown');
 
   const p2pRef = useRef<P2PService | null>(null);
+  const incomingGiftsRef = useRef<SharedGift[]>(incomingGifts);
   const outgoingQueueRef = useRef<QueuedOutgoingGift[]>(outgoingQueue);
   const flushingRef = useRef(false);
+  const flushRequestedRef = useRef(false);
+  const flushOutgoingQueueRef = useRef<() => void>(() => undefined);
   const sampleIdxRef = useRef(0);
+
+  const updateIncomingGifts = useCallback((update: (current: SharedGift[]) => SharedGift[]) => {
+    const nextGifts = update(incomingGiftsRef.current);
+    incomingGiftsRef.current = nextGifts;
+    setIncomingGifts(nextGifts);
+    return nextGifts;
+  }, []);
+
+  const updateOutgoingQueue = useCallback((update: (current: QueuedOutgoingGift[]) => QueuedOutgoingGift[]) => {
+    const nextQueue = update(outgoingQueueRef.current);
+    outgoingQueueRef.current = nextQueue;
+    setOutgoingQueue(nextQueue);
+  }, []);
+
+  const flushOutgoingQueue = useCallback(async () => {
+    const svc = p2pRef.current;
+    if (!svc || !svc.isConnected()) return;
+    if (flushingRef.current) {
+      // A reconnect can happen while the previous send is still unwinding.
+      // Remember the request so it is not lost when that send releases the lock.
+      flushRequestedRef.current = true;
+      return;
+    }
+    flushingRef.current = true;
+    try {
+      // Read from the live queue each iteration so new items added mid-transfer
+      // are picked up by this sender without racing a second sender.
+      while (svc.isConnected()) {
+        const item = outgoingQueueRef.current.find((entry) => entry.status === 'queued');
+        if (!item) break;
+        updateOutgoingQueue((current) => markGiftSending(current, item.id));
+        const sent = await svc.sendGift(item.gift);
+        if (!sent) {
+          updateOutgoingQueue((current) =>
+            markGiftQueuedRetry(current, item.id, 'Transfer interrupted. Waiting to retry.'),
+          );
+          break;
+        }
+      }
+    } finally {
+      flushingRef.current = false;
+      if (flushRequestedRef.current) {
+        flushRequestedRef.current = false;
+        // Re-run after the active sender has released its lock. This closes
+        // the race where the online event arrived just before the old send exited.
+        window.setTimeout(() => {
+          if (p2pRef.current?.isConnected()) flushOutgoingQueueRef.current();
+        }, 0);
+      }
+    }
+  }, [updateOutgoingQueue]);
+  flushOutgoingQueueRef.current = () => {
+    void flushOutgoingQueue();
+  };
 
   // Sync mute state with Web Audio engine
   useEffect(() => {
@@ -167,12 +230,35 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     loadIncomingGifts().then((gifts) => {
-      if (alive) setIncomingGifts(gifts);
+      if (alive) {
+        const liveGifts = incomingGiftsRef.current;
+        const merged = [
+          ...gifts,
+          ...liveGifts.filter((liveGift) => !gifts.some((savedGift) => savedGift.id === liveGift.id)),
+        ];
+        incomingGiftsRef.current = merged;
+        setIncomingGifts(merged);
+        setIncomingGiftsHydrated(true);
+        if (merged.length !== gifts.length) {
+          void saveIncomingGifts(merged).catch(() => {
+            showToast('A received gift could not be saved to local storage.');
+          });
+        }
+      }
     });
     loadOutgoingQueue().then((q) => {
       if (alive) {
-        outgoingQueueRef.current = q;
-        setOutgoingQueue(q);
+        const recovered = requeueInterruptedGifts(q);
+        const liveQueue = outgoingQueueRef.current;
+        const merged = [
+          ...recovered,
+          ...liveQueue.filter((liveItem) => !recovered.some((savedItem) => savedItem.id === liveItem.id)),
+        ];
+        outgoingQueueRef.current = merged;
+        setOutgoingQueue(merged);
+        setOutgoingQueueHydrated(true);
+        if (merged !== q) void saveOutgoingQueue(merged);
+        if (p2pRef.current?.isConnected()) void flushOutgoingQueue();
       }
     });
     return () => {
@@ -182,12 +268,19 @@ export default function App() {
 
   useEffect(() => {
     outgoingQueueRef.current = outgoingQueue;
-    saveOutgoingQueue(outgoingQueue);
-  }, [outgoingQueue]);
+    // Do not write the initial empty state over IndexedDB before hydration finishes.
+    if (outgoingQueueHydrated) void saveOutgoingQueue(outgoingQueue);
+  }, [outgoingQueue, outgoingQueueHydrated]);
 
   useEffect(() => {
-    saveIncomingGifts(incomingGifts);
-  }, [incomingGifts]);
+    incomingGiftsRef.current = incomingGifts;
+    // Do not write an initial empty array over the saved gift pile before hydration.
+    if (incomingGiftsHydrated) {
+      void saveIncomingGifts(incomingGifts).catch(() => {
+        showToast('Could not save the received gift pile.');
+      });
+    }
+  }, [incomingGifts, incomingGiftsHydrated]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -196,27 +289,7 @@ export default function App() {
     }, 3200);
   }, []);
 
-  // Flush queued gifts whenever P2P connection becomes online
-  const flushOutgoingQueue = useCallback(async () => {
-    const svc = p2pRef.current;
-    if (!svc || !svc.isConnected() || flushingRef.current) return;
-    flushingRef.current = true;
-    try {
-      const pending = outgoingQueueRef.current.filter((q) => q.status === 'queued');
-      for (const item of pending) {
-        if (!svc.isConnected()) break;
-        setOutgoingQueue((prev) => markGiftSending(prev, item.id));
-        const sent = await svc.sendGift(item.gift);
-        if (!sent) {
-          setOutgoingQueue((prev) =>
-            markGiftQueuedRetry(prev, item.id, 'Friend disconnected during transfer'),
-          );
-        }
-      }
-    } finally {
-      flushingRef.current = false;
-    }
-  }, []);
+  // Queue delivery is handled by the single serialized flusher above.
 
   // Initialize P2P service once
   useEffect(() => {
@@ -225,16 +298,17 @@ export default function App() {
         setConnStatus(status);
         setConnDetail(detail || '');
         if (status === 'online') {
-          flushOutgoingQueue();
+          void flushOutgoingQueue();
         }
       },
-      onGiftReceived: (gift) => {
-        setIncomingGifts((prev) => receiveIncomingGift(prev, gift));
+      onGiftReceived: async (gift) => {
+        const nextGifts = updateIncomingGifts((current) => receiveIncomingGift(current, gift));
+        await saveIncomingGifts(nextGifts);
         soundEngine.playGiftReceivedChime();
         showToast(`New gift arrived: ${gift.name}`);
       },
       onGiftAck: (giftId) => {
-        setOutgoingQueue((prev) => markGiftDelivered(prev, giftId));
+        updateOutgoingQueue((current) => markGiftDelivered(current, giftId));
       },
     });
     p2pRef.current = svc;
@@ -310,25 +384,30 @@ export default function App() {
       }
       setSendBurstTick((t) => t + 1);
       soundEngine.playGiftSendWhoosh();
-      setOutgoingQueue((prev) => enqueueGiftForDelivery(prev, gift));
+      updateOutgoingQueue((current) => enqueueGiftForDelivery(current, gift));
 
       if (p2pRef.current?.isConnected()) {
-        setOutgoingQueue((prev) => markGiftSending(prev, gift.id));
-        const ok = await p2pRef.current.sendGift(gift);
-        if (!ok) {
-          setOutgoingQueue((prev) =>
-            markGiftQueuedRetry(prev, gift.id, 'Waiting for friend'),
-          );
-          showToast(`Queued "${gift.name}" — delivers when friend is online.`);
-        } else {
-          showToast(`Sent gift: ${gift.name}`);
-        }
+        showToast(`Sending "${gift.name}" — waiting for the other device to confirm.`);
+        void flushOutgoingQueue();
       } else {
         showToast(`Queued "${gift.name}" — delivers when friend is online.`);
       }
     },
-    [pairing, showToast],
+    [pairing, showToast, updateOutgoingQueue, flushOutgoingQueue],
   );
+
+  const handleClearOutgoingQueue = useCallback(() => {
+    const pending = outgoingQueueRef.current.filter((item) => item.status === 'queued' || item.status === 'sending');
+    for (const item of pending) p2pRef.current?.cancelGift(item.id);
+    updateOutgoingQueue(clearPendingOutgoingGifts);
+    showToast(pending.length ? `Cleared ${pending.length} queued transfer(s).` : 'The outgoing queue is already empty.');
+  }, [showToast, updateOutgoingQueue]);
+
+  const handleRemoveQueuedGift = useCallback((giftId: string) => {
+    p2pRef.current?.cancelGift(giftId);
+    updateOutgoingQueue((current) => removePendingOutgoingGift(current, giftId));
+    showToast('Transfer removed from the queue.');
+  }, [showToast, updateOutgoingQueue]);
 
   const handleSendLink = useCallback(
     (url: string) => {
@@ -379,29 +458,48 @@ export default function App() {
     [dispatchGift, showToast],
   );
 
-  const handleUnwrapGift = useCallback(
-    async (id: string) => {
-      const { unwrapped, nextPile } = unwrapGiftFromPile(incomingGifts, id);
-      if (!unwrapped) return;
-      setIncomingGifts(nextPile);
-      soundEngine.playGiftUnwrapChime();
+  const handlePreviewGift = useCallback((id: string) => {
+    const gift = incomingGiftsRef.current.find((item) => item.id === id);
+    if (gift) setPreviewGift(gift);
+  }, []);
 
-      if (unwrapped.kind === 'file' && unwrapped.dataBase64) {
+  const handleDownloadGift = useCallback(
+    async (id: string) => {
+      const gift = incomingGiftsRef.current.find((item) => item.id === id);
+      if (!gift || gift.kind !== 'file' || !gift.dataBase64) return;
+      try {
+        let saved = true;
         if (electron?.saveFile) {
-          await electron.saveFile(unwrapped.name, unwrapped.dataBase64);
+          saved = await electron.saveFile(gift.name, gift.dataBase64);
         } else {
-          triggerBrowserFileDownload(
-            unwrapped.name,
-            unwrapped.dataBase64,
-            unwrapped.mimeType,
-          );
+          triggerBrowserFileDownload(gift.name, gift.dataBase64, gift.mimeType);
         }
-        showToast(`Unwrapped & saved ${unwrapped.name}`);
-      } else if (unwrapped.kind === 'link' && unwrapped.url) {
-        setUnwrappedCard(unwrapped);
+        if (!saved) {
+          showToast('Save cancelled. The gift is still here.');
+          return;
+        }
+        updateIncomingGifts((current) => current.filter((item) => item.id !== id));
+        setPreviewGift(null);
+        soundEngine.playGiftUnwrapChime();
+        showToast(`Saved ${gift.name}`);
+      } catch {
+        showToast(`Could not save ${gift.name}. The gift is still here to retry.`);
       }
     },
-    [electron, incomingGifts, showToast],
+    [electron, showToast, updateIncomingGifts],
+  );
+
+  const handleOpenGiftLink = useCallback(
+    (id: string) => {
+      const gift = incomingGiftsRef.current.find((item) => item.id === id);
+      if (!gift || gift.kind !== 'link' || !gift.url) return;
+      window.open(gift.url, '_blank', 'noopener,noreferrer');
+      updateIncomingGifts((current) => current.filter((item) => item.id !== id));
+      setPreviewGift(null);
+      soundEngine.playGiftUnwrapChime();
+      showToast(`Opened ${gift.name}`);
+    },
+    [showToast, updateIncomingGifts],
   );
 
   // Drag & Drop files or URLs directly onto the floating tree
@@ -509,7 +607,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setActivePanel(null);
-        setUnwrappedCard(null);
+        setPreviewGift(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -635,9 +733,13 @@ export default function App() {
                   setActivePanel('notifications');
                 }}
                 onGiftClick={(id) => {
-                  handleUnwrapGift(id);
+                  handlePreviewGift(id);
                 }}
                 onHoverChange={setHoverInfo}
+                onStarClick={() => {
+                  setActivePanel(null);
+                  setToolbarVisible((visible) => !visible);
+                }}
               />
 
               {/* Subtle Drop Indicator Ring (only visible while dragging a file/link over the tree) */}
@@ -654,7 +756,7 @@ export default function App() {
                 <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-slate-900/92 border border-white/15 text-xs text-white shadow-lg whitespace-nowrap max-w-[280px] truncate">
                   {hoveredNotification
                     ? `Ornament: ${hoveredNotification.title}`
-                    : `Click to unwrap: ${hoveredGift?.name}`}
+                    : `Click to preview: ${hoveredGift?.name}`}
                 </div>
               )}
 
@@ -672,39 +774,7 @@ export default function App() {
               </button>
             </div>
 
-            {/* Transient Unwrapped Link Card or Status Toast */}
-            {unwrappedCard && unwrappedCard.url && (
-              <div
-                role="status"
-                className="mb-2 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-900/95 border border-amber-400/40 shadow-xl text-xs text-white max-w-[360px]"
-              >
-                <Gift className="w-4 h-4 text-amber-300 shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold truncate">{unwrappedCard.name}</p>
-                  <p className="text-slate-400 truncate">{unwrappedCard.url}</p>
-                </div>
-                <a
-                  href={unwrappedCard.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => setUnwrappedCard(null)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold whitespace-nowrap shrink-0"
-                >
-                  <span>Open</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setUnwrappedCard(null)}
-                  aria-label="Dismiss unwrapped link"
-                  className="p-1 text-slate-400 hover:text-white"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {toastMsg && !unwrappedCard && (
+            {toastMsg && !previewGift && (
               <div
                 role="status"
                 className="mb-2 px-3 py-1.5 rounded-lg bg-slate-900/92 border border-white/15 text-xs font-medium text-slate-100 shadow-lg max-w-[340px] truncate"
@@ -713,7 +783,8 @@ export default function App() {
               </div>
             )}
 
-            {/* Minimal Floating Control Bar */}
+            {/* Click the tree star to hide or restore this lower control bar */}
+            {toolbarVisible && (
             <div className="relative flex items-center gap-1 rounded-xl bg-slate-900/90 border border-white/15 shadow-2xl px-2 py-1.5 text-slate-100">
               {/* Drag to move window */}
               <button
@@ -821,7 +892,7 @@ export default function App() {
                     : 'text-slate-400 hover:text-white hover:bg-white/10'
                 }`}
               >
-                <RotateCw className="w-4 h-4" />
+                <RotateCw className={`w-4 h-4 ${settings.autoRotate ? 'animate-spin' : ''}`} />
               </button>
 
               {/* Desktop / Size / Settings Popover */}
@@ -891,8 +962,10 @@ export default function App() {
                       outgoingQueue={outgoingQueue}
                       onSendLink={handleSendLink}
                       onSendFile={handleSendFile}
-                      onUnwrapGift={handleUnwrapGift}
+                      onPreviewGift={handlePreviewGift}
                       onOpenPairing={() => setActivePanel('pairing')}
+                       onClearQueue={handleClearOutgoingQueue}
+                       onRemoveQueuedGift={handleRemoveQueuedGift}
                       onClose={() => setActivePanel(null)}
                     />
                   )}
@@ -1059,9 +1132,16 @@ export default function App() {
                 </div>
               )}
             </div>
+            )}
           </>
         )}
       </div>
+      <GiftPreviewModal
+        gift={previewGift}
+        onClose={() => setPreviewGift(null)}
+        onDownload={handleDownloadGift}
+        onOpenLink={handleOpenGiftLink}
+      />
     </main>
   );
 }

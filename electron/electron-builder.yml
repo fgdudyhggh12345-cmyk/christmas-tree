@@ -2,6 +2,8 @@ appId: com.voxeltree.desktop
 productName: VoxelTree
 directories:
   output: ../release
+asarUnpack:
+  - win-notifications.ps1
 files:
   - main.cjs
   - preload.cjs
@@ -9,6 +11,9 @@ files:
   - from: ../dist
     to: dist
 win:
+  signtoolOptions:
+    # Avoid the legacy signtool RFC3161 timestamp failure for the local test AppX certificate.
+    rfc3161TimeStampServer: null
   target:
     - target: portable
       arch:
@@ -16,8 +21,8 @@ win:
     - target: nsis
       arch:
         - x64
-  artifactName: ${productName}-${version}-${arch}-${target}.${ext}
 nsis:
+  artifactName: ${productName}-Setup-${version}.${ext}
   oneClick: true
   perMachine: false
   allowToChangeInstallationDirectory: false
@@ -25,3 +30,13 @@ nsis:
   createStartMenuShortcut: true
 portable:
   artifactName: ${productName}-Portable.exe
+appx:
+  applicationId: VoxelTree
+  identityName: VoxelTree.Desktop
+  publisher: CN=VoxelTree Local
+  publisherDisplayName: VoxelTree
+  displayName: VoxelTree
+  capabilities:
+    - internetClientServer
+  artifactName: ${productName}-NotificationListener-${version}.${ext}
+appxManifestCreated: appx-manifest-hook.cjs

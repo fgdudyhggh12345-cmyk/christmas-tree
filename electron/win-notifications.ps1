@@ -1,6 +1,15 @@
 # Reads local Windows 10/11 notifications via built-in WinRT UserNotificationListener,
 # with a built-in .NET UIAutomationClient live toast popup watcher fallback (zero third-party tools).
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+
+# WinRT notification permission must be requested on a UI thread.
+Add-Type -AssemblyName System.Windows.Forms
+$script:messagePump = New-Object System.Windows.Forms.Form
+$script:messagePump.ShowInTaskbar = $false
+$script:messagePump.Opacity = 0
+$script:messagePump.Size = New-Object System.Drawing.Size(1, 1)
+$script:messagePump.Show()
+$script:messagePump.Hide()
 
 $winrtAllowed = $false
 try {
@@ -14,7 +23,13 @@ try {
 
   function Await-WinRT($WinRtTask, $ResultType) {
     $netTask = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
-    $netTask.Wait(-1) | Out-Null
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while (-not $netTask.IsCompleted -and [DateTime]::UtcNow -lt $deadline) {
+      [System.Windows.Forms.Application]::DoEvents()
+      Start-Sleep -Milliseconds 25
+    }
+    if (-not $netTask.IsCompleted) { throw 'Windows notification API timed out.' }
+    if ($netTask.IsFaulted) { throw $netTask.Exception }
     return $netTask.Result
   }
 
@@ -30,6 +45,20 @@ try {
 }
 
 $seen = @{}
+
+# Baseline notifications already present at launch so only newly-arriving items
+# create ornaments. If the listener cannot enumerate, switch to live toast capture.
+if ($winrtAllowed) {
+  try {
+    $existingNotifications = Await-WinRT ($listener.GetNotificationsAsync([Windows.UI.Notifications.NotificationKinds]::Toast)) ([System.Collections.Generic.IReadOnlyList[Windows.UI.Notifications.UserNotification]])
+    foreach ($existing in $existingNotifications) {
+      $seen["win-$($existing.Id)"] = $true
+    }
+  } catch {
+    $winrtAllowed = $false
+    Write-Output (@{ type = 'status'; access = 'Denied' } | ConvertTo-Json -Compress)
+  }
+}
 
 if ($winrtAllowed) {
   while ($true) {
@@ -71,6 +100,7 @@ if ($winrtAllowed) {
     Add-Type -AssemblyName UIAutomationTypes
 
     $root = [System.Windows.Automation.AutomationElement]::RootElement
+    Write-Output (@{ type = 'status'; access = 'ToastFallback' } | ConvertTo-Json -Compress)
     $winCond = New-Object System.Windows.Automation.PropertyCondition(
       [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
       [System.Windows.Automation.ControlType]::Window
@@ -87,7 +117,7 @@ if ($winrtAllowed) {
         foreach ($win in $windows) {
           $cls = $win.Current.ClassName
           $wName = $win.Current.Name
-          $isToastWindow = ($cls -eq 'Windows.UI.Core.CoreWindow' -and $wName -and ($wName -match 'notification|toast|banner')) -or ($wName -eq 'New notification')
+          $isToastWindow = ($wName -match '(?i)(notification|toast|banner)') -or ($cls -match '(?i)(toast|notification)' -and $wName)
           if (-not $isToastWindow) { continue }
 
           $textNodes = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textCond)
@@ -124,7 +154,8 @@ if ($winrtAllowed) {
       Start-Sleep -Milliseconds 650
     }
   } catch {
-    # Keep process alive quietly if UIAutomation is unavailable
+    Write-Output (@{ type = 'status'; access = 'ToastFallbackUnavailable' } | ConvertTo-Json -Compress)
+    # Keep the process alive so Electron can report the failure and restart if needed.
     while ($true) { Start-Sleep -Seconds 30 }
   }
 }

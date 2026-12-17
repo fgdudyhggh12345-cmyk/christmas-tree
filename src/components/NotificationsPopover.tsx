@@ -74,15 +74,27 @@ export function NotificationsPopover({
         </button>
       </div>
 
-      {isElectron && notifAccessStatus === 'Denied' && (
+      {isElectron && notifAccessStatus !== 'unknown' && (
         <div className="mb-3 rounded-lg bg-amber-500/12 border border-amber-400/30 p-2.5 text-xs text-amber-100 space-y-1.5">
           <div className="flex items-start gap-2">
             <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
             <p className="leading-snug">
-              Live toast popups are active. Enable Windows Notification Access to also read missed Action Center alerts.
+              {notifAccessStatus === 'Allowed'
+                ? 'Windows notification access is allowed. The app is reading new Action Center notifications.'
+                : notifAccessStatus === 'ToastFallback'
+                  ? 'Watching visible Windows toast banners. Alerts that do not appear as banners, or older Action Center alerts, may not be detected in this portable build.'
+                  : notifAccessStatus === 'Denied'
+                    ? 'Windows did not grant Action Center access. The app is switching to visible toast-banner detection.'
+                    : notifAccessStatus === 'Starting'
+                      ? 'Starting the Windows notification watcher…'
+                      : notifAccessStatus === 'ScriptNotFound'
+                        ? 'The notification script is missing from this build. Reinstall using the latest VoxelTree package.'
+                        : notifAccessStatus === 'ToastFallbackUnavailable'
+                          ? 'Windows toast fallback could not start. Check notification-watcher.log in the VoxelTree app data folder.'
+                          : 'Notification watcher: ' + notifAccessStatus}
             </p>
           </div>
-          {onOpenNotificationSettings && (
+          {notifAccessStatus === 'Denied' && onOpenNotificationSettings && (
             <button
               type="button"
               onClick={onOpenNotificationSettings}

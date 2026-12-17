@@ -21,6 +21,8 @@ let alwaysOnTop = true;
 let clickThroughLocked = false;
 let reapplyTopTimer = null;
 let notifAccessStatus = 'unknown';
+let watcherRestartTimer = null;
+let isQuitting = false;
 
 const stateFile = path.join(app.getPath('userData'), 'window-state.json');
 
@@ -132,7 +134,10 @@ function createWindow() {
   if (process.env.VOXELTREE_DEV_URL) {
     mainWindow.loadURL(process.env.VOXELTREE_DEV_URL);
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    const indexPath = app.isPackaged
+      ? path.join(__dirname, 'dist', 'index.html')
+      : path.join(__dirname, '..', 'dist', 'index.html');
+    mainWindow.loadFile(indexPath);
   }
 
   mainWindow.webContents.on('did-finish-load', () => {
@@ -236,45 +241,126 @@ function setupTray() {
   });
 }
 
+function logNotificationWatcher(message) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'notification-watcher.log');
+    fs.appendFileSync(logPath, new Date().toISOString() + ' ' + message + '\n', 'utf8');
+  } catch {}
+}
+
+function setNotificationStatus(status) {
+  notifAccessStatus = String(status || 'unknown');
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('win-notification-status', notifAccessStatus);
+  }
+}
+
+function handleNotificationWatcherLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    logNotificationWatcher('Ignored a non-JSON watcher output line.');
+    return;
+  }
+
+  if (parsed && parsed.type === 'status' && parsed.access) {
+    setNotificationStatus(parsed.access);
+    logNotificationWatcher('Status: ' + parsed.access);
+    return;
+  }
+
+  if (parsed && parsed.type === 'notification' && parsed.id) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('win-notification', {
+        id: String(parsed.id),
+        appName: parsed.appName || 'Windows',
+        title: parsed.title || 'Notification',
+        body: parsed.body || '',
+        timestamp: Number(parsed.timestamp) || Date.now(),
+      });
+      logNotificationWatcher('Forwarded a Windows notification to the tree.');
+    }
+  }
+}
+
+function scheduleNotificationWatcherRestart() {
+  if (isQuitting || watcherRestartTimer) return;
+  setNotificationStatus('Restarting');
+  watcherRestartTimer = setTimeout(() => {
+    watcherRestartTimer = null;
+    startWindowsNotificationWatcher();
+  }, 5000);
+}
+
 function startWindowsNotificationWatcher() {
-  if (process.platform !== 'win32') return;
-  const psScript = path.join(__dirname, 'win-notifications.ps1');
-  if (!fs.existsSync(psScript)) return;
+  if (process.platform !== 'win32' || isQuitting) return;
+  if (notifProcess && !notifProcess.killed) return;
+
+  const psScript = app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'win-notifications.ps1')
+    : path.join(__dirname, 'win-notifications.ps1');
+
+  setNotificationStatus('Starting');
+  logNotificationWatcher('Starting watcher. Packaged=' + app.isPackaged + '; script=' + psScript);
+
+  if (!fs.existsSync(psScript)) {
+    setNotificationStatus('ScriptNotFound');
+    logNotificationWatcher('Notification script was not found. Check the packaged app contents.');
+    return;
+  }
 
   try {
-    notifProcess = spawn(
+    const child = spawn(
       'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psScript],
-      { windowsHide: true },
+      ['-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', psScript],
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
     );
+    notifProcess = child;
 
     let buffer = '';
-    notifProcess.stdout.on('data', (chunk) => {
+    child.stdout.on('data', (chunk) => {
       buffer += chunk.toString();
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const parsed = JSON.parse(line);
-          if (parsed && parsed.type === 'status' && parsed.access) {
-            notifAccessStatus = parsed.access;
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('win-notification-status', notifAccessStatus);
-            }
-          } else if (parsed && parsed.id && mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('win-notification', {
-              id: parsed.id,
-              appName: parsed.appName || 'Windows',
-              title: parsed.title || 'Notification',
-              body: parsed.body || '',
-              timestamp: parsed.timestamp || Date.now(),
-            });
-          }
-        } catch {}
+      for (const line of lines) handleNotificationWatcherLine(line);
+      // Avoid unbounded memory growth if an unexpected child process writes no newlines.
+      if (buffer.length > 1024 * 1024) {
+        buffer = '';
+        logNotificationWatcher('Discarded an oversized incomplete output line.');
       }
     });
-  } catch {}
+
+    child.stderr.on('data', (chunk) => {
+      const detail = chunk.toString().trim().slice(0, 2000);
+      if (detail) logNotificationWatcher('PowerShell stderr: ' + detail);
+    });
+
+    child.on('error', (error) => {
+      logNotificationWatcher('Could not start PowerShell: ' + error.message);
+      if (notifProcess === child) notifProcess = null;
+      setNotificationStatus('SpawnError: ' + error.message);
+      scheduleNotificationWatcherRestart();
+    });
+
+    child.on('close', (code, signal) => {
+      if (buffer.trim()) handleNotificationWatcherLine(buffer);
+      if (notifProcess === child) notifProcess = null;
+      logNotificationWatcher('PowerShell exited. code=' + code + '; signal=' + (signal || 'none'));
+      if (!isQuitting) {
+        setNotificationStatus('Stopped: ' + (code === null ? signal || 'unknown' : 'exit ' + code));
+        scheduleNotificationWatcherRestart();
+      }
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logNotificationWatcher('Watcher launch failed: ' + message);
+    setNotificationStatus('SpawnError: ' + message);
+    scheduleNotificationWatcherRestart();
+  }
 }
 
 ipcMain.on('move-window-by', (_ev, { dx, dy }) => {
@@ -347,6 +433,11 @@ app.on('will-quit', () => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  if (watcherRestartTimer) {
+    clearTimeout(watcherRestartTimer);
+    watcherRestartTimer = null;
+  }
   saveWindowState();
   if (reapplyTopTimer) clearInterval(reapplyTopTimer);
   if (notifProcess) {

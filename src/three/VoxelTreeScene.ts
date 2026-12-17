@@ -87,6 +87,7 @@ export function detectSoftwareWebGL(): boolean {
 export interface VoxelTreeCallbacks {
   onOrnamentClick?: (id: string) => void;
   onGiftClick?: (id: string) => void;
+  onStarClick?: () => void;
   onHoverChange?: (hover: { kind: 'ornament' | 'gift'; id: string } | null) => void;
 }
 
@@ -774,10 +775,11 @@ export class VoxelTreeScene {
 
       // Throttled hover raycast
       const now = performance.now();
-      if (now - this.lastHoverRaycast < 65 || this.hitTargets.length === 0) return;
+      if (now - this.lastHoverRaycast < 65) return;
       this.lastHoverRaycast = now;
       const hit = this.raycastFromClient(e.clientX, e.clientY);
-      if (hit) {
+      const overStar = this.raycastStarFromClient(e.clientX, e.clientY);
+      if (hit || overStar) {
         dom.style.cursor = 'pointer';
         this.callbacks.onHoverChange?.(hit);
       } else {
@@ -798,6 +800,8 @@ export class VoxelTreeScene {
           this.callbacks.onOrnamentClick?.(hit.id);
         } else if (hit?.kind === 'gift') {
           this.callbacks.onGiftClick?.(hit.id);
+        } else if (this.raycastStarFromClient(e.clientX, e.clientY)) {
+          this.callbacks.onStarClick?.();
         }
       }
     };
@@ -832,6 +836,15 @@ export class VoxelTreeScene {
       return { kind: ud.interactKind, id: ud.interactId };
     }
     return null;
+  }
+
+  private raycastStarFromClient(clientX: number, clientY: number): boolean {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return false;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    return this.raycaster.intersectObject(this.starGroup, true).length > 0;
   }
 
   private handleResize() {
