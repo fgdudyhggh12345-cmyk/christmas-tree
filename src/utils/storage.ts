@@ -16,6 +16,7 @@ const KEYS = {
 
 const IDB_NAME = 'voxeltree-db';
 const IDB_STORE = 'kv';
+let outgoingQueueWrite = Promise.resolve();
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -159,19 +160,21 @@ export async function loadOutgoingQueue(): Promise<QueuedOutgoingGift[]> {
   return lsGet<QueuedOutgoingGift[]>(KEYS.outgoingQueue, []);
 }
 
-export async function saveOutgoingQueue(queue: QueuedOutgoingGift[]): Promise<void> {
-  await idbSet(KEYS.outgoingQueue, queue);
-  lsSet(
-    KEYS.outgoingQueue,
-    queue.map((item) => ({
-      ...item,
-      gift: {
-        ...item.gift,
-        dataBase64:
-          item.gift.dataBase64 && item.gift.dataBase64.length > 100000
-            ? undefined
-            : item.gift.dataBase64,
-      },
-    })),
-  );
+export function saveOutgoingQueue(queue: QueuedOutgoingGift[]): Promise<void> {
+  const localSnapshot = queue.map((item) => ({
+    ...item,
+    gift: {
+      ...item.gift,
+      dataBase64:
+        item.gift.dataBase64 && item.gift.dataBase64.length > 100000
+          ? undefined
+          : item.gift.dataBase64,
+    },
+  }));
+
+  outgoingQueueWrite = outgoingQueueWrite.then(async () => {
+    await idbSet(KEYS.outgoingQueue, queue);
+    lsSet(KEYS.outgoingQueue, localSnapshot);
+  });
+  return outgoingQueueWrite;
 }

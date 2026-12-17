@@ -53,6 +53,9 @@ import {
   createOutgoingGift,
   dismissNotificationOrnament,
   enqueueGiftForDelivery,
+  clearPendingOutgoingGifts,
+  removePendingOutgoingGift,
+  requeueInterruptedGifts,
   getPendingQueueCount,
   isValidShareableUrl,
   markGiftDelivered,
@@ -132,6 +135,7 @@ export default function App() {
   const [incomingGifts, setIncomingGifts] = useState<SharedGift[]>([]);
   const [outgoingQueue, setOutgoingQueue] = useState<QueuedOutgoingGift[]>([]);
   const [activePanel, setActivePanel] = useState<ActivePanel>(null);
+  const [toolbarVisible, setToolbarVisible] = useState(true);
   const [highlightedNotifId, setHighlightedNotifId] = useState<string | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ kind: 'ornament' | 'gift'; id: string } | null>(
     null,
@@ -147,6 +151,36 @@ export default function App() {
   const outgoingQueueRef = useRef<QueuedOutgoingGift[]>(outgoingQueue);
   const flushingRef = useRef(false);
   const sampleIdxRef = useRef(0);
+
+  const updateOutgoingQueue = useCallback((update: (current: QueuedOutgoingGift[]) => QueuedOutgoingGift[]) => {
+    const nextQueue = update(outgoingQueueRef.current);
+    outgoingQueueRef.current = nextQueue;
+    setOutgoingQueue(nextQueue);
+  }, []);
+
+  const flushOutgoingQueue = useCallback(async () => {
+    const svc = p2pRef.current;
+    if (!svc || !svc.isConnected() || flushingRef.current) return;
+    flushingRef.current = true;
+    try {
+      // Read from the live queue each iteration so new items added mid-transfer
+      // are picked up by this sender without racing a second sender.
+      while (svc.isConnected()) {
+        const item = outgoingQueueRef.current.find((entry) => entry.status === 'queued');
+        if (!item) break;
+        updateOutgoingQueue((current) => markGiftSending(current, item.id));
+        const sent = await svc.sendGift(item.gift);
+        if (!sent) {
+          updateOutgoingQueue((current) =>
+            markGiftQueuedRetry(current, item.id, 'Transfer interrupted. Waiting to retry.'),
+          );
+          break;
+        }
+      }
+    } finally {
+      flushingRef.current = false;
+    }
+  }, [updateOutgoingQueue]);
 
   // Sync mute state with Web Audio engine
   useEffect(() => {
@@ -171,8 +205,13 @@ export default function App() {
     });
     loadOutgoingQueue().then((q) => {
       if (alive) {
-        outgoingQueueRef.current = q;
-        setOutgoingQueue(q);
+        const recovered = requeueInterruptedGifts(q);
+        outgoingQueueRef.current = recovered;
+        setOutgoingQueue(recovered);
+        if (recovered.some((item, index) => item !== q[index])) {
+          void saveOutgoingQueue(recovered);
+        }
+        if (p2pRef.current?.isConnected()) void flushOutgoingQueue();
       }
     });
     return () => {
@@ -196,27 +235,7 @@ export default function App() {
     }, 3200);
   }, []);
 
-  // Flush queued gifts whenever P2P connection becomes online
-  const flushOutgoingQueue = useCallback(async () => {
-    const svc = p2pRef.current;
-    if (!svc || !svc.isConnected() || flushingRef.current) return;
-    flushingRef.current = true;
-    try {
-      const pending = outgoingQueueRef.current.filter((q) => q.status === 'queued');
-      for (const item of pending) {
-        if (!svc.isConnected()) break;
-        setOutgoingQueue((prev) => markGiftSending(prev, item.id));
-        const sent = await svc.sendGift(item.gift);
-        if (!sent) {
-          setOutgoingQueue((prev) =>
-            markGiftQueuedRetry(prev, item.id, 'Friend disconnected during transfer'),
-          );
-        }
-      }
-    } finally {
-      flushingRef.current = false;
-    }
-  }, []);
+  // Queue delivery is handled by the single serialized flusher above.
 
   // Initialize P2P service once
   useEffect(() => {
@@ -225,7 +244,7 @@ export default function App() {
         setConnStatus(status);
         setConnDetail(detail || '');
         if (status === 'online') {
-          flushOutgoingQueue();
+          void flushOutgoingQueue();
         }
       },
       onGiftReceived: (gift) => {
@@ -234,7 +253,7 @@ export default function App() {
         showToast(`New gift arrived: ${gift.name}`);
       },
       onGiftAck: (giftId) => {
-        setOutgoingQueue((prev) => markGiftDelivered(prev, giftId));
+        updateOutgoingQueue((current) => markGiftDelivered(current, giftId));
       },
     });
     p2pRef.current = svc;
@@ -310,25 +329,30 @@ export default function App() {
       }
       setSendBurstTick((t) => t + 1);
       soundEngine.playGiftSendWhoosh();
-      setOutgoingQueue((prev) => enqueueGiftForDelivery(prev, gift));
+      updateOutgoingQueue((current) => enqueueGiftForDelivery(current, gift));
 
       if (p2pRef.current?.isConnected()) {
-        setOutgoingQueue((prev) => markGiftSending(prev, gift.id));
-        const ok = await p2pRef.current.sendGift(gift);
-        if (!ok) {
-          setOutgoingQueue((prev) =>
-            markGiftQueuedRetry(prev, gift.id, 'Waiting for friend'),
-          );
-          showToast(`Queued "${gift.name}" — delivers when friend is online.`);
-        } else {
-          showToast(`Sent gift: ${gift.name}`);
-        }
+        showToast(`Sending "${gift.name}" — waiting for the other device to confirm.`);
+        void flushOutgoingQueue();
       } else {
         showToast(`Queued "${gift.name}" — delivers when friend is online.`);
       }
     },
-    [pairing, showToast],
+    [pairing, showToast, updateOutgoingQueue, flushOutgoingQueue],
   );
+
+  const handleClearOutgoingQueue = useCallback(() => {
+    const pending = outgoingQueueRef.current.filter((item) => item.status === 'queued' || item.status === 'sending');
+    for (const item of pending) p2pRef.current?.cancelGift(item.id);
+    updateOutgoingQueue(clearPendingOutgoingGifts);
+    showToast(pending.length ? `Cleared ${pending.length} queued transfer(s).` : 'The outgoing queue is already empty.');
+  }, [showToast, updateOutgoingQueue]);
+
+  const handleRemoveQueuedGift = useCallback((giftId: string) => {
+    p2pRef.current?.cancelGift(giftId);
+    updateOutgoingQueue((current) => removePendingOutgoingGift(current, giftId));
+    showToast('Transfer removed from the queue.');
+  }, [showToast, updateOutgoingQueue]);
 
   const handleSendLink = useCallback(
     (url: string) => {
@@ -638,6 +662,10 @@ export default function App() {
                   handleUnwrapGift(id);
                 }}
                 onHoverChange={setHoverInfo}
+                onStarClick={() => {
+                  setActivePanel(null);
+                  setToolbarVisible((visible) => !visible);
+                }}
               />
 
               {/* Subtle Drop Indicator Ring (only visible while dragging a file/link over the tree) */}
@@ -713,7 +741,8 @@ export default function App() {
               </div>
             )}
 
-            {/* Minimal Floating Control Bar */}
+            {/* Click the tree star to hide or restore this lower control bar */}
+            {toolbarVisible && (
             <div className="relative flex items-center gap-1 rounded-xl bg-slate-900/90 border border-white/15 shadow-2xl px-2 py-1.5 text-slate-100">
               {/* Drag to move window */}
               <button
@@ -821,7 +850,7 @@ export default function App() {
                     : 'text-slate-400 hover:text-white hover:bg-white/10'
                 }`}
               >
-                <RotateCw className="w-4 h-4" />
+                <RotateCw className={`w-4 h-4 ${settings.autoRotate ? 'animate-spin' : ''}`} />
               </button>
 
               {/* Desktop / Size / Settings Popover */}
@@ -893,6 +922,8 @@ export default function App() {
                       onSendFile={handleSendFile}
                       onUnwrapGift={handleUnwrapGift}
                       onOpenPairing={() => setActivePanel('pairing')}
+                       onClearQueue={handleClearOutgoingQueue}
+                       onRemoveQueuedGift={handleRemoveQueuedGift}
                       onClose={() => setActivePanel(null)}
                     />
                   )}
@@ -1059,6 +1090,7 @@ export default function App() {
                 </div>
               )}
             </div>
+            )}
           </>
         )}
       </div>
