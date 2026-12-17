@@ -11,9 +11,9 @@ files:
   - from: ../dist
     to: dist
 win:
-  # Local AppX test certificates are unsigned by a public CA; avoid the RFC3161 timestamp path
-  # that the bundled legacy signtool fails on for AppX packages.
-  rfc3161TimeStampServer: null
+  signtoolOptions:
+    # Avoid the legacy signtool RFC3161 timestamp failure for the local test AppX certificate.
+    rfc3161TimeStampServer: null
   target:
     - target: portable
       arch:
