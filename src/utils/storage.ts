@@ -3,6 +3,7 @@ import type {
   PairingConfig,
   QueuedOutgoingGift,
   SharedGift,
+  TurnServerSettings,
   WidgetSettings,
 } from '../types/voxelTree';
 
@@ -12,6 +13,7 @@ const KEYS = {
   incomingGifts: 'voxeltree.incomingGifts.v1',
   outgoingQueue: 'voxeltree.outgoingQueue.v1',
   settings: 'voxeltree.settings.v1',
+  turnServers: 'voxeltree.turnServers.v1',
 } as const;
 
 const IDB_NAME = 'voxeltree-db';
@@ -107,6 +109,34 @@ function lsSet<T>(key: string, value: T): void {
 
 export function loadPairingConfig(): PairingConfig | null {
   return lsGet<PairingConfig | null>(KEYS.pairing, null);
+}
+
+export function loadTurnServerSettings(): TurnServerSettings | null {
+  const saved = lsGet<TurnServerSettings | null>(KEYS.turnServers, null);
+  if (!saved || !Array.isArray(saved.urls)) return null;
+
+  const urls = saved.urls
+    .filter((url): url is string => typeof url === 'string')
+    .map((url) => url.trim())
+    .filter((url) => /^turns?:/i.test(url));
+
+  if (!urls.length || typeof saved.username !== 'string' ||
+      typeof saved.credential !== 'string' || !saved.username.trim() ||
+      !saved.credential.trim()) {
+    return null;
+  }
+
+  return { urls, username: saved.username.trim(), credential: saved.credential };
+}
+
+export function saveTurnServerSettings(settings: TurnServerSettings | null): void {
+  if (!settings) {
+    try {
+      localStorage.removeItem(KEYS.turnServers);
+    } catch {}
+    return;
+  }
+  lsSet(KEYS.turnServers, settings);
 }
 
 export function savePairingConfig(config: PairingConfig | null): void {
